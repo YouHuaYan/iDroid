@@ -2693,25 +2693,16 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_mkdir: case B_mkdirat: case B_mkdir_extended: {
-<<<<<<< HEAD
-      // mkdir_extended(path, uid, gid, mode, xsecurity): like open_extended, ACLs and explicit
-      // owners are not kept (a new directory takes its creator's credentials).
-=======
       // mkdir_extended(path, uid, gid, mode, xsecurity), Finder's (mkdirx_np) for each folder
       // it copies: XNU only audits uid and gid, as a new directory is its creator's, and
       // takes the ACL xsecurity carries, which is checked here and not kept: a mkdir.
->>>>>>> origin/main
       bool isat = n == B_mkdirat;
       if (n == B_mkdir_extended && (e = copy_in_filesec(a[4]))) { *out = Sys::fail(e); return true; }
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       VolumePlaces places(hp);  // checked and made with no attach placing a volume between
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
-<<<<<<< HEAD
-      uint32_t want = static_cast<uint32_t>(a[n == B_mkdir_extended ? 3 : isat ? 2 : 1]) & 07777;
-=======
       uint32_t want = static_cast<uint32_t>(a[isat ? 2 : n == B_mkdir_extended ? 3 : 1]) & 07777;
->>>>>>> origin/main
       if (mkdir(hp, want | 0700) != 0) { *out = Sys::fail(d::err(errno)); return true; }
       if ((want & 0700) != 0700) d::set_guest_mode(hp, -1, want);
       d::set_owner(hp, -1, proc::cred().euid, proc::cred().egid, true, true);
@@ -3648,7 +3639,6 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   }
 }
 
-<<<<<<< HEAD
 Sys fsctl_call(int n, const uint64_t* a) {
   uint32_t req = static_cast<uint32_t>(a[1]);
   uint32_t len = (req >> 16) & 0x1FFF;
@@ -3786,7 +3776,8 @@ Sys fsctl_call(int n, const uint64_t* a) {
     }
   }
   return Sys::ok();
-=======
+}
+
 // APFS fsctl ('J' group) requests used by iOS spaceattributiond during
 // Settings > General > iPhone Storage sizing.
 // Interface provenance (CONTRIBUTING.md):
@@ -3893,7 +3884,6 @@ Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_
   const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
   if (int e = path::resolve(guest_path, follow, hp, gpath, nullptr, no_links)) return Sys::fail(e);
   return do_getattrlist(hp, gpath, alist, buf, size, options, -1, dir_only);
->>>>>>> origin/main
 }
 
 }  // namespace idroid::trap

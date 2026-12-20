@@ -531,7 +531,6 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-<<<<<<< HEAD
 static std::vector<InjectRule>& inject_rules_storage() {
   static auto* rules = new std::vector<InjectRule>();
   return *rules;
@@ -539,10 +538,6 @@ static std::vector<InjectRule>& inject_rules_storage() {
 static bool g_inject_loaded = false;
 
 // The strings added to a program's environment, into `out` (room for `cap`): the --system-env
-=======
-
-// The strings added to a program's environment, into `out` (room for 19): the --system-env
->>>>>>> origin/main
 // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
 // a changed environment), the panel's, which every program gets, and any matching dylibs
 // from /usr/libexec/idroid-inject.conf (or built-in widget/motion adapters). Returns how many.
@@ -2488,17 +2483,11 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   }
   char** argv = copy_strings(a[3]);
   const char* spawn_path = canonical;
-<<<<<<< HEAD
   const char* added[32];
   std::string dyld_env;
   const int nadded = guest_env(spawn_path, added, 32, dyld_env);
   bool will_inject = false;
   char** envp = build_merged_env(reinterpret_cast<const char* const*>(a[4]), added, nadded, &will_inject);
-=======
-  const char* added[20];
-  const int nadded = guest_env(spawn_path, added);
-  char** envp = copy_strings(a[4], added, nadded);
->>>>>>> origin/main
   if (!spawn_container[0] && envp) {
     // Fallback when launchd/runningboardd passes the app's Data container via
     // CFFIXED_USER_HOME or HOME without sandbox_spawnattrs_setcontainer.
