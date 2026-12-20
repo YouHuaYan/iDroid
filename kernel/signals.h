@@ -8,6 +8,21 @@
 
 namespace idroid {
 
+// Darwin arm64 siginfo_t, bsd/sys/signal.h. Shared by signal delivery and waitid.
+struct DarwinSigInfo {
+  int32_t signo;
+  int32_t err;
+  int32_t code;
+  int32_t pid;
+  uint32_t uid;
+  int32_t status;
+  uint64_t addr;
+  uint64_t value;
+  int64_t band;
+  uint64_t pad[7];
+};
+static_assert(sizeof(DarwinSigInfo) == 104);
+
 // At the base of every guest thread's 256 KiB-aligned alternate signal stack.
 // [base, base + kAltStackOffset) sits below sigaltstack so signals can never overwrite
 // the fast-svc scratch/context area even during the stack switch back to guest code.
@@ -69,6 +84,10 @@ struct ThreadHost {
   // Published during interruptible kernel futex waits (location wait and blocked Mach sends)
   // so signal delivery winning the race before FUTEX_WAIT invalidates the expected sequence.
   std::atomic<uint32_t>* location_wait;
+  // Per-thread QoS / Mach policy state (qos_nice.h) and cached host nice delta.
+  uint32_t qos_policy_state;
+  int32_t nice_delta;
+  int32_t nice_lock;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -107,6 +126,10 @@ uint32_t live_threads(LiveThread* out, uint32_t max);
 void thread_retire();
 void threads_retired_reset();  // in a forked child
 ThreadHost* current_thread();  // valid inside the signal handler
+ThreadHost* self_thread();     // valid on any host thread after thread_prepare
+// Invokes `fn` on the live thread of this task named by `port` (holding retired-thread
+// teardown while looking up a peer so its ThreadHost and host_tid stay live).
+bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx);
 
 // kill -PWR PID from outside: every thread of the process logs where its guest code is
 // (the program counter and the frames' return addresses; in a system call, the call's).
@@ -135,6 +158,10 @@ int thread_resume_port(uint32_t port);
 int thread_terminate_port(uint32_t port);
 // This thread is being ended by thread_terminate: a wait should end without taking anything.
 bool thread_ending();
+// Safe points in host waits that do not return through call_leave.
+void end_if_terminating();
+// Request termination of all other guest threads. True once none remain.
+bool stop_exec_siblings();
 // ARM_THREAD_STATE64 (flavor 6, 68 words) or ARM_THREAD_STATE (1, unified: 70 words) into
 // `out` (room for `*count` words); `*count` becomes the words written.
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);

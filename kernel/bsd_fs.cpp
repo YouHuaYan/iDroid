@@ -25,6 +25,7 @@
 #include <cstring>
 #include <functional>
 #include <string_view>
+#include <unordered_set>
 
 #include "cred.h"
 #include "darwin.h"
@@ -72,6 +73,7 @@ const Mount kMounts[] = {
     {"/private/var", "apfs", "/dev/disk0s1s2", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x800000, 0x1000002},
     {"/private/preboot", "apfs", "/dev/disk0s1s3", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x800000, 0x1000003},
     {"/System/Cryptexes/OS", "apfs", "/dev/disk2s1", 0x1 | 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000, 0x1000004},
+    {"/private/var/hardware", "apfs", "/dev/disk0s1s7", 0x8 | 0x10 | 0x1000 | 0x8000 | 0x100000 | 0x800000, 0x1000005},
 };
 
 // macOS auxiliary volumes carry MNT_DONTBROWSE (0x100000). The writable trees
@@ -218,6 +220,70 @@ const Mount& mount_of(const char* guest) {
 const Mount& identity_mount(const char* guest) {
   if (firmlink_mount(guest)) return kMacMounts[0];  // "/"
   return mount_of(guest);
+}
+
+// Physical allocated bytes (st_blocks * 512) and entry count under a held directory
+// descriptor (which this function takes ownership of and closes). Every subdirectory is
+// opened relative to its open parent descriptor with O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+// so concurrent symlink replacement cannot escape the tree, and hard links are deduplicated
+// by (st_dev, st_ino). Any unreadable entry or subdirectory sets *incomplete_out.
+uint64_t dir_tree_size_fd(int root_fd, uint64_t* count_out, bool* incomplete_out) {
+  bool incomplete = false;
+  DIR* root_dir = fdopendir(root_fd);
+  if (!root_dir) {
+    close(root_fd);
+    if (count_out) *count_out = 0;
+    if (incomplete_out) *incomplete_out = true;
+    return 0;
+  }
+  std::vector<DIR*> stack;
+  stack.push_back(root_dir);
+  std::unordered_set<uint64_t> seen_hardlinks;
+  uint64_t total = 0, count = 0;
+  while (!stack.empty()) {
+    DIR* dir = stack.back();
+    int dfd = dirfd(dir);
+    errno = 0;
+    dirent* ent = readdir(dir);
+    if (!ent) {
+      if (errno != 0) incomplete = true;
+      closedir(dir);
+      stack.pop_back();
+      continue;
+    }
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+    struct stat st{};
+    if (fstatat(dfd, ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      incomplete = true;
+      continue;
+    }
+    ++count;
+    if (S_ISDIR(st.st_mode)) {
+      total += static_cast<uint64_t>(st.st_blocks) * 512ull;
+      int sub = openat(dfd, ent->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (sub < 0) {
+        incomplete = true;
+        continue;
+      }
+      DIR* sub_dir = fdopendir(sub);
+      if (!sub_dir) {
+        close(sub);
+        incomplete = true;
+        continue;
+      }
+      stack.push_back(sub_dir);
+    } else {
+      if (st.st_nlink > 1) {
+        uint64_t key = static_cast<uint64_t>(st.st_ino) ^
+                       (static_cast<uint64_t>(st.st_dev) * 0x9e3779b97f4a7c15ull);
+        if (!seen_hardlinks.insert(key).second) continue;
+      }
+      total += static_cast<uint64_t>(st.st_blocks) * 512ull;
+    }
+  }
+  if (count_out) *count_out = count;
+  if (incomplete_out) *incomplete_out = incomplete;
+  return total;
 }
 
 void fill_statfs(const Mount& m, const char* host_path, uint8_t* out) {
@@ -402,6 +468,25 @@ int resolve_beneath(int64_t dirfd, const char* guest, bool follow_last, bool no_
   return 0;
 }
 
+// The xsecurity of a *_extended call: a kauth_filesec in the guest's memory (darwin.h,
+// filesec_size), or none at 0. XNU's kauth_copyinfilesec reads it whole before the call does
+// anything else: EFAULT where it cannot be read, EINVAL where it is not one. The ACL is not
+// kept: no file here has one (open_extended, stat64_extended).
+int copy_in_filesec(uint64_t addr) {
+  if (!addr) return 0;
+  uint8_t header[d::kFilesecHeader];
+  if (!copy_in(header, addr, sizeof header)) return d::EFAULT_;
+  uint32_t magic, count;
+  memcpy(&magic, header, 4);
+  memcpy(&count, header + 36, 4);
+  const size_t whole = d::filesec_size(magic, count);
+  if (!whole) return d::EINVAL_;
+  uint8_t entry[d::kAclEntrySize];
+  for (size_t off = d::kFilesecHeader; off < whole; off += sizeof entry)
+    if (!copy_in(entry, addr + off, sizeof entry)) return d::EFAULT_;
+  return 0;
+}
+
 // A path of the guest's as XNU's copyinstr takes it: EFAULT where it cannot be read,
 // ENAMETOOLONG where it does not end within MAXPATHLEN (1024). `out` holds that many bytes.
 constexpr size_t kDarwinPathMax = 1024;
@@ -567,9 +652,9 @@ int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth
       d::get_guest_crtime(src, -1, false, &sec, &nsec);  // leaves them where none is recorded
       d::set_guest_crtime(dst, -1, sec, nsec, false);
     }
-    uint32_t gperms = guest.st_mode & 07777;
-    uint32_t hperms = (st.st_mode & 07777) | (S_ISDIR(st.st_mode) ? 0700 : 0600);
-    if (gperms != hperms) d::set_guest_mode(dst, -1, gperms, false);
+    // The copy was made through the host, under the caller's umask; a clone keeps the
+    // source's mode whatever the umask, so it is set, not compared with what was asked for.
+    d::set_guest_mode(dst, -1, guest.st_mode & 07777, false);
     uint32_t fl = d::get_guest_flags(src, -1, false);
     if (d::g_macos_ssv) fl &= ~d::UF_TRACKED_;  // A copy has no claim on the source's versions.
     if (fl) d::set_guest_flags(dst, -1, fl, false);
@@ -1040,6 +1125,8 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
                                     0x00080000u /*VOL_CAP_FMT_DOCUMENT_ID*/ |
                                     0x00100000u /*VOL_CAP_FMT_WRITE_GENERATION_COUNT*/ |
                                     0x00800000u /*VOL_CAP_FMT_SHARED_SPACE*/ |
+                                    // VOL_CAP_FMT_CLONE_MAPPING (Darwin <sys/attr.h>)
+                                    0x04000000u |
                                     (sealed_sys ? 0x02000000u /*VOL_CAP_FMT_SEALED*/ : 0u);
           uint32_t caps[8] = {fmt_caps,
                               0x2 | 0x8 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x10000 | 0x40000 |
@@ -1053,7 +1140,30 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
         case 0x100000: o.ref("apfs", 5); break;          // FSTYPENAME
         case 0x200000: o.put32(0); break;                // FSSUBTYPE
         case 0x400000: o.put32(0); break;                // OWNER: root
-        case 0x800000: o.put64(total - freeb); break;    // SPACEUSED
+        case 0x800000: {  // SPACEUSED
+          // spaceattributiond sums ATTR_VOL_SPACEUSED across "/", "/private/preboot",
+          // "/private/var/hardware", and "/private/xarts" to compute the iOS system volume
+          // size. Select the accounting policy from the resolved mount (never the queried
+          // path) and size Preboot/Hardware from their mount root so all paths on the same
+          // volume agree and host disk usage is not multiplied across volumes.
+          uint64_t used = total - freeb;
+          if (!d::g_macos_ssv) {
+            if (strcmp(mnt.on, "/") == 0) {
+              used = 0;
+            } else if (strcmp(mnt.on, "/private/preboot") == 0 ||
+                       strcmp(mnt.on, "/private/var/hardware") == 0) {
+              char mnt_host[path::kMax];
+              if (path::resolve(mnt.on, true, mnt_host) == 0) {
+                int mfd = open(mnt_host, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                used = mfd >= 0 ? dir_tree_size_fd(mfd, nullptr, nullptr) : 0;
+              } else {
+                used = 0;
+              }
+            }
+          }
+          o.put64(used);
+          break;
+        }
         case 0x10000000: case 0x20000000: o.put64(0); break;  // QUOTA_SIZE, RESERVED_SIZE
         case 0x40000000: {
           // ATTRIBUTES: valid then native attribute sets (common, vol, dir, file, fork)
@@ -1195,7 +1305,7 @@ int hold_file(int fd) {
 bool guest_may_write(const struct stat& st, const proc::Cred& cr) {
   if (cr.euid == 0) return true;
   if (st.st_uid == cr.euid) return (st.st_mode & 0200) != 0;
-  if (st.st_gid == cr.egid) return (st.st_mode & 0020) != 0;
+  if (proc::in_group(cr, st.st_gid, cr.egid)) return (st.st_mode & 0020) != 0;
   return (st.st_mode & 0002) != 0;
 }
 
@@ -1419,24 +1529,21 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
       case 0x20000: memcpy(&new_mode, p, 4); has_mode = mode_given = true; break;  // ATTR_CMN_ACCESSMASK
       case 0x40000: memcpy(&new_flags, p, 4); has_flags = true; break;  // ATTR_CMN_FLAGS
       case 0x400000: {  // ATTR_CMN_EXTENDED_SECURITY
-        // A reference to a kauth_filesec (sys/kauth.h: a magic, the owner's and the group's
-        // 16-byte ids, then the ACL: a count, flags, entries of 24 bytes; a count of -1 is
-        // no ACL, and no entries: the reference's length is that of the whole, a length up
-        // to the count is refused, tests/abi/setattrlist.c). XNU takes none that is not
-        // whole, and neither does this, though the ACL itself is not kept.
+        // A reference to a kauth_filesec (darwin.h, filesec_size): the reference's length is
+        // that of the whole, a length up to the count is refused (tests/abi/setattrlist.c).
+        // XNU takes none that is not whole, and neither does this, though the ACL itself is
+        // not kept.
         int32_t ref_off;
         uint32_t ref_len, magic, count;
         memcpy(&ref_off, p, 4);
         memcpy(&ref_len, p + 4, 4);
         // The data is after its reference: an offset back is refused, wherever it leads.
         int64_t start = static_cast<int64_t>(p - data) + ref_off;
-        if (ref_off < 0 || start + 44 > static_cast<int64_t>(size)) return Sys::fail(d::EINVAL_);
+        if (ref_off < 0 || start + static_cast<int64_t>(d::kFilesecHeader) > static_cast<int64_t>(size)) return Sys::fail(d::EINVAL_);
         memcpy(&magic, data + start, 4);
         memcpy(&count, data + start + 36, 4);
-        const bool no_acl = count == 0xffffffffu;
-        uint64_t whole = 44 + (no_acl ? 0 : static_cast<uint64_t>(count) * 24);
-        if (magic != 0x012cc16du || (!no_acl && count > 128) || whole != ref_len ||
-            static_cast<uint64_t>(start) + whole > size)
+        const uint64_t whole = d::filesec_size(magic, count);
+        if (!whole || whole != ref_len || static_cast<uint64_t>(start) + whole > size)
           return Sys::fail(d::EINVAL_);
         dropped |= 1u << b;
         break;
@@ -2586,14 +2693,25 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_mkdir: case B_mkdirat: case B_mkdir_extended: {
+<<<<<<< HEAD
       // mkdir_extended(path, uid, gid, mode, xsecurity): like open_extended, ACLs and explicit
       // owners are not kept (a new directory takes its creator's credentials).
+=======
+      // mkdir_extended(path, uid, gid, mode, xsecurity), Finder's (mkdirx_np) for each folder
+      // it copies: XNU only audits uid and gid, as a new directory is its creator's, and
+      // takes the ACL xsecurity carries, which is checked here and not kept: a mkdir.
+>>>>>>> origin/main
       bool isat = n == B_mkdirat;
+      if (n == B_mkdir_extended && (e = copy_in_filesec(a[4]))) { *out = Sys::fail(e); return true; }
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       VolumePlaces places(hp);  // checked and made with no attach placing a volume between
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
+<<<<<<< HEAD
       uint32_t want = static_cast<uint32_t>(a[n == B_mkdir_extended ? 3 : isat ? 2 : 1]) & 07777;
+=======
+      uint32_t want = static_cast<uint32_t>(a[isat ? 2 : n == B_mkdir_extended ? 3 : 1]) & 07777;
+>>>>>>> origin/main
       if (mkdir(hp, want | 0700) != 0) { *out = Sys::fail(d::err(errno)); return true; }
       if ((want & 0700) != 0700) d::set_guest_mode(hp, -1, want);
       d::set_owner(hp, -1, proc::cred().euid, proc::cred().egid, true, true);
@@ -2759,6 +2877,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       const bool ctl = n == B_fsctl || n == B_ffsctl;
       const uint32_t req = static_cast<uint32_t>(a[1]);
       if (ctl && req != kCasBsdFlags) {
+        if (apfs_fsctl(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], req, a[2], a[3], out)) return true;
         // Unhandled file-system private requests: no snapshot, sealed state or device status.
         uint32_t len = (req >> 16) & 0x1FFF;
         ILOG(kMissing, "%s request %#x ('%c' %u, %u bytes): zeroes", bsd_name(n), req,
@@ -3018,13 +3137,19 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_getdtablesize: *out = Sys::ok(1000); return true;
-    case B_umask: *out = Sys::ok(umask(static_cast<mode_t>(a[0]))); return true;
-    case B_mkfifo: {
+    // umask_extended(newmask, xsecurity): XNU sets the mask and does not look at xsecurity, so
+    // not even a filesec of another magic fails it. mkfifo_extended(path, uid, gid, mode,
+    // xsecurity): as mkdir_extended, the ACL is checked and not kept, uid and gid only audited.
+    case B_umask: case B_umask_extended:
+      *out = Sys::ok(umask(static_cast<mode_t>(a[0])));
+      return true;
+    case B_mkfifo: case B_mkfifo_extended: {
+      if (n == B_mkfifo_extended && (e = copy_in_filesec(a[4]))) { *out = Sys::fail(e); return true; }
       if ((e = path::resolve(gstr(a[0]), false, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       VolumePlaces places(hp);
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
-      *out = host(mkfifo(hp, static_cast<mode_t>(a[1])));
+      *out = host(mkfifo(hp, static_cast<mode_t>(a[n == B_mkfifo_extended ? 3 : 1])));
       return true;
     }
     case B_pathconf: case B_fpathconf: {
@@ -3177,12 +3302,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (n == B_sem_post) {
         sem::post(w);
         *out = Sys::ok();
-      } else if (n == B_sem_trywait) {
-        int e = sem::trywait(w);
-        *out = e ? Sys::fail(e) : Sys::ok();
       } else {
-        sem::wait(w);
-        *out = Sys::ok();
+        int e = n == B_sem_trywait ? sem::trywait(w) : sem::wait(w);
+        *out = e ? Sys::fail(e) : Sys::ok();
       }
       munmap(m, 4096);
       return true;
@@ -3469,13 +3591,31 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = e ? Sys::fail(e) : Sys::ok();
       return true;
     }
-    case B_setgroups: case B_initgroups: case B_setlogin:
+    case B_setgroups: case B_initgroups: {
+      // (ngroups, gidset[, gmuid]): root's, as XNU's; anyone else's is answered and kept out,
+      // as before. At most 16 (NGROUPS), each kept once.
+      const uint32_t n = static_cast<uint32_t>(a[0]);
+      if (n > 16) { *out = Sys::fail(d::EINVAL_); return true; }
+      uint32_t g[16] = {};
+      if (n && !copy_in(g, a[1], n * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      if (proc::cred().euid == 0) proc::set_groups(g, n);
       *out = Sys::ok();
       return true;
-    case B_getgroups:
-      if (a[0] && a[1]) { uint32_t g0 = proc::cred().egid; memcpy(gp<uint8_t>(a[1]), &g0, 4); }
-      *out = Sys::ok(1);
+    }
+    case B_setlogin:
+      *out = Sys::ok();
       return true;
+    case B_getgroups: {
+      // (gidsetsize, gidset): proc::group_list, the groups membership counts; with a size of
+      // 0, only how many.
+      uint32_t g[16];
+      const uint32_t n = proc::group_list(proc::cred(), g);
+      if (a[0] == 0) { *out = Sys::ok(n); return true; }
+      if (a[0] < n) { *out = Sys::fail(d::EINVAL_); return true; }
+      if (!copy_out(a[1], g, n * 4)) { *out = Sys::fail(d::EFAULT_); return true; }
+      *out = Sys::ok(n);
+      return true;
+    }
     case B_getlogin:
       if (a[0] && a[1] >= 5) memcpy(gp<char>(a[0]), "root", 5);
       *out = Sys::ok();
@@ -3508,6 +3648,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   }
 }
 
+<<<<<<< HEAD
 Sys fsctl_call(int n, const uint64_t* a) {
   uint32_t req = static_cast<uint32_t>(a[1]);
   uint32_t len = (req >> 16) & 0x1FFF;
@@ -3645,6 +3786,114 @@ Sys fsctl_call(int n, const uint64_t* a) {
     }
   }
   return Sys::ok();
+=======
+// APFS fsctl ('J' group) requests used by iOS spaceattributiond during
+// Settings > General > iPhone Storage sizing.
+// Interface provenance (CONTRIBUTING.md):
+// - Volume role values (0x0001 System, 0x0010 Preboot, 0x0040 Data, 0x0140 Hardware)
+//   match public APFS role flags (see also tools/fwprep/registry.go roleValues and
+//   kernel/iokit.cpp AppleAPFSContainer selector 9).
+// - Request numbers (0x40024a6c GET_VOLUME_ROLE, 0xc1104a71 DIR_STATS_OP, and the
+//   unsupported APFS requests below) and the 272-byte DIR_STATS_OP op/response field
+//   offsets (+0x00 op, +0x08 flags, +0x10 attributes, +0x20 inode key, +0x38 count,
+//   +0x40 physical size, +0x48 clone size, +0x50 purgeable size) were established from
+//   guest fsctl/ffsctl calls observed while running spaceattributiond.
+bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out) {
+  char hp[path::kMax], gpath[path::kMax];
+  int e = 0;
+  if (req == 0x40024a6cu /*APFSIOC_GET_VOLUME_ROLE*/) {
+    if (fd < 0) {
+      char name[kDarwinPathMax];
+      if ((e = copy_in_path(path_addr, name))) { *out = Sys::fail(e); return true; }
+      const bool no_links = (options & kFsoptNoFollowAny) != 0;
+      const bool follow = !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+      if ((e = path::resolve(name, follow, hp, gpath, nullptr, no_links))) { *out = Sys::fail(e); return true; }
+      if (sandbox::host_path_denied(hp, false)) { *out = Sys::fail(d::EPERM_); return true; }
+    } else {
+      if ((e = fd_guest_path(fd, gpath))) { *out = Sys::fail(e); return true; }
+    }
+    const Mount& m = mount_of(gpath);
+    uint16_t role = 0;
+    if (strcmp(m.on, "/") == 0) role = 0x0001;  // APFS_VOL_ROLE_SYSTEM
+    else if (strcmp(m.on, "/private/var") == 0 || strcmp(m.on, "/System/Volumes/Data") == 0)
+      role = 0x0040;  // APFS_VOL_ROLE_DATA
+    else if (strcmp(m.on, "/private/preboot") == 0 || strcmp(m.on, "/System/Volumes/Preboot") == 0)
+      role = 0x0010;  // APFS_VOL_ROLE_PREBOOT
+    else if (strcmp(m.on, "/private/var/hardware") == 0 || strcmp(m.on, "/System/Volumes/Hardware") == 0)
+      role = 0x0140;  // APFS_VOL_ROLE_HARDWARE
+    if (data && !copy_out(data, &role, sizeof role)) { *out = Sys::fail(d::EFAULT_); return true; }
+    *out = Sys::ok();
+    return true;
+  }
+  if (req == 0xc1104a71u /*APFSIOC_DIR_STATS_OP*/) {
+    // op 3 queries/enables per-directory stats for the target path or descriptor;
+    // other ops (e.g., op 1 origin-id lookup) are unsupported.
+    if (!data) { *out = Sys::fail(d::EINVAL_); return true; }
+    uint8_t resp[272];
+    if (!copy_in(resp, data, sizeof resp)) { *out = Sys::fail(d::EFAULT_); return true; }
+    uint32_t op = 0;
+    memcpy(&op, resp, 4);
+    if (op != 3) { *out = Sys::fail(d::ENOTSUP_); return true; }
+    int root_fd = -1;
+    if (fd < 0) {
+      char name[kDarwinPathMax];
+      if ((e = copy_in_path(path_addr, name))) { *out = Sys::fail(e); return true; }
+      const bool no_links = (options & kFsoptNoFollowAny) != 0;
+      const bool follow = !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+      if ((e = path::resolve(name, follow, hp, gpath, nullptr, no_links))) { *out = Sys::fail(e); return true; }
+      if (sandbox::host_path_denied(hp, false)) { *out = Sys::fail(d::EPERM_); return true; }
+      root_fd = open(hp, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW));
+      if (root_fd < 0) { *out = Sys::fail(d::err(errno)); return true; }
+    } else {
+      // Open "." relative to the caller's descriptor so we keep its inode identity
+      // and obtain an independent directory stream without pathname round-trips.
+      root_fd = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (root_fd < 0) { *out = Sys::fail(d::err(errno)); return true; }
+    }
+    struct stat root_st{};
+    if (fstat(root_fd, &root_st) != 0) {
+      int err = d::err(errno);
+      close(root_fd);
+      *out = Sys::fail(err);
+      return true;
+    }
+    uint64_t count = 0;
+    bool incomplete = false;
+    uint64_t bytes = dir_tree_size_fd(root_fd, &count, &incomplete);
+    // Bit 2: SAF mode; bit 4: possibly inconsistent when traversal could not read all entries.
+    uint64_t flags = 0x4ull | (incomplete ? 0x10ull : 0ull);
+    uint32_t attrs = 0xbu;     // counts clones & purgeables (0x1 | 0x2 | 0x8)
+    uint64_t key = static_cast<uint64_t>(root_st.st_ino);
+    uint64_t zero = 0;
+    memcpy(resp + 0x08, &flags, 8);
+    memcpy(resp + 0x10, &attrs, 4);
+    memcpy(resp + 0x20, &key, 8);
+    memcpy(resp + 0x38, &count, 8);
+    memcpy(resp + 0x40, &bytes, 8);
+    memcpy(resp + 0x48, &zero, 8);
+    memcpy(resp + 0x50, &zero, 8);
+    if (!copy_out(data, resp, sizeof resp)) { *out = Sys::fail(d::EFAULT_); return true; }
+    *out = Sys::ok();
+    return true;
+  }
+  if (req == 0xc0684a87u /*APFSIOC_CLONEGROUP_ITERATE*/ ||
+      req == 0xc0f84a7eu /*APFSIOC_SPEC_TELEM_OP*/ ||
+      req == 0xc0044a75u /*APFSIOC_VOL_ATTRIBUTION_TAG*/ ||
+      req == 0xc0184a76u /*APFSIOC_LIST_ATTRIBUTION_TAGS*/) {
+    *out = Sys::fail(d::ENOTSUP_);
+    return true;
+  }
+  return false;
+}
+
+Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_t size, uint64_t options) {
+  char hp[path::kMax], gpath[path::kMax];
+  const bool no_links = (options & kFsoptNoFollowAny) != 0;
+  const bool dir_only = guest_path[0] && guest_path[strlen(guest_path) - 1] == '/';
+  const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+  if (int e = path::resolve(guest_path, follow, hp, gpath, nullptr, no_links)) return Sys::fail(e);
+  return do_getattrlist(hp, gpath, alist, buf, size, options, -1, dir_only);
+>>>>>>> origin/main
 }
 
 }  // namespace idroid::trap

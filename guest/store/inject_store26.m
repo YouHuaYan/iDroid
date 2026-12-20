@@ -7099,6 +7099,22 @@ rw_apply_request_flags(id req, NSURL *url)
 	if ([req respondsToSelector:quicSel]) {
 		((void (*)(id, SEL, BOOL))objc_msgSend)(req, quicSel, NO);
 	}
+	/* Rewrite *.mzstatic.com .heic artwork URLs to .png (no hardware HEIF decoder in iDroid) */
+	if (g_is_appstore && url != nil && [req isKindOfClass:[NSMutableURLRequest class]]) {
+		NSString *hostL = [url.host lowercaseString];
+		if (hostL != nil && ([hostL isEqualToString:@"mzstatic.com"] || [hostL hasSuffix:@".mzstatic.com"])) {
+			NSString *path = url.path;
+			if (path != nil && path.length >= 5 && [path.lowercaseString hasSuffix:@".heic"]) {
+				NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+				if (comp != nil && comp.path.length >= 5) {
+					comp.path = [[comp.path substringToIndex:(comp.path.length - 5)] stringByAppendingString:@".png"];
+					if (comp.URL != nil) {
+						((NSMutableURLRequest *)req).URL = comp.URL;
+					}
+				}
+			}
+		}
+	}
 	if (g_is_akd) {
 		SEL pipeSel = sel_registerName("setHTTPShouldUsePipelining:");
 		if ([req respondsToSelector:pipeSel]) {
