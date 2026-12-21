@@ -33,9 +33,11 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.util.List;
 
 /**
@@ -3438,6 +3440,12 @@ public final class SettingsActivity extends Activity {
     static String device(android.content.Context c) {
         StringBuilder s = new StringBuilder();
         s.append("- iDroid: ").append(UpdateCheck.currentVersion(c)).append('\n');
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(c.getAssets().open("revision.txt"), "UTF-8"))) {
+            String revision = in.readLine();
+            if (!TextUtils.isEmpty(revision)) s.append("- APK source revision: ").append(revision).append('\n');
+        } catch (IOException ignored) {
+            // Source archives can be built without Git history.
+        }
         s.append("- Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
                 .append(" (").append(Build.DEVICE).append(")\n");
         if (Build.VERSION.SDK_INT >= 31) s.append("- SoC: ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append('\n');

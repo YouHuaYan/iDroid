@@ -175,8 +175,37 @@ enum Device {
         int w = mode == null ? 0 : mode.getPhysicalWidth();
         int h = mode == null ? 0 : mode.getPhysicalHeight();
         android.os.PowerManager power = c.getSystemService(android.os.PowerManager.class);
+        int longSide = Math.max(w, h);
+        int navigation = 0;
+        if (mode != null && android.os.Build.VERSION.SDK_INT >= 30
+                && c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(MainActivity.NAV_BAR, false)) {
+            navigation = navigationHeight(c, d, longSide);
+        }
         return new PhoneDisplay(points, quality, power != null && power.isPowerSaveMode(),
-                Math.min(w, h), Math.max(w, h));
+                Math.min(w, h), longSide, navigation);
+    }
+
+    /** The persistent navigation bar in physical pixels, independent of transient visibility. */
+    @android.annotation.TargetApi(30)
+    private static int navigationHeight(Context c, android.view.Display display, int longSide) {
+        try {
+            // Kernel boots with an application context. Window metrics need a visual
+            // context for the phone display even if Settings is on another display.
+            Context window = c instanceof android.app.Activity && c.getDisplay() != null
+                    && c.getDisplay().getDisplayId() == display.getDisplayId() ? c
+                    : c.createDisplayContext(display).createWindowContext(
+                            android.view.WindowManager.LayoutParams.TYPE_APPLICATION, null);
+            android.view.WindowMetrics metrics = window.getSystemService(android.view.WindowManager.class)
+                    .getMaximumWindowMetrics();
+            android.graphics.Rect bounds = metrics.getBounds();
+            android.graphics.Insets nav = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.navigationBars());
+            int extent = Math.max(bounds.width(), bounds.height());
+            int bar = Math.max(nav.bottom, Math.max(nav.left, nav.right));
+            return extent > 0 ? Math.round((float) bar * longSide / extent) : 0;
+        } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            return 0;
+        }
     }
 
     /** Display metrics {widthPixels, heightPixels, densityDpi} for a specific display (or resources fallback). */

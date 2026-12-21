@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -250,6 +251,8 @@ bool adopt(const char* from, const std::vector<uint8_t>& bytes) {
 
 // The host's socket, "" for none. Set before the first fork.
 std::string g_host;
+// All clients write to the same log, including those started after the host died.
+std::atomic<uint32_t>* g_refusals = nullptr;
 // The handshake peer is shared by this boot's clients, including forked children.
 int g_host_pidfd = -1;
 pid_t g_host_pid = -1;
@@ -339,7 +342,9 @@ bool connect_host(int fd) {
 int dial() {
   int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
   if (fd >= 0 && !connect_host(fd)) {
+    const int error = errno;
     ::close(fd);
+    errno = error;
     return -1;
   }
   return fd;
@@ -433,7 +438,16 @@ int take_connection(uint32_t* generation, uint64_t* owner, bool require_open) {
   }
   const int fd = dial();
   if (fd < 0) {
-    logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), errno);
+    // Repeated refusals can displace the crash from the previous boot's 64 KiB
+    // tail. Keep the first and each doubling, without delaying a single retry.
+    const int error = errno;
+    if (error == ECONNREFUSED) {
+      const uint32_t count = g_refusals->fetch_add(1, std::memory_order_relaxed) + 1;
+      if (std::has_single_bit(count))
+        logf("ikernel: the GPU's host at %s is gone (errno %d), refusals so far: %u", g_host.c_str(), error, count);
+    } else {
+      logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), error);
+    }
     return -1;
   }
   {
@@ -467,6 +481,7 @@ int take_connection(uint32_t* generation, uint64_t* owner, bool require_open) {
     ::close(fd);
     return -2;
   }
+  g_refusals->store(0, std::memory_order_relaxed);
   if (!g_client) {
     g_client = rp.client;
     g_key = rp.key;
@@ -773,7 +788,10 @@ bool use_host(const char* socket_path) {
     logf("ikernel: --gpu %s: the host gave no device", socket_path);
     g_host.clear();
   }
-  if (ok) g_gone = shm::make<GonePorts>();
+  if (ok) {
+    g_gone = shm::make<GonePorts>();
+    g_refusals = shm::make<std::atomic<uint32_t>>();
+  }
   return ok;
 }
 

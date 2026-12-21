@@ -790,6 +790,7 @@ public final class MainActivity extends Activity {
                 int cap = Math.round(24 * density);
                 bottom = mandatory > 0 ? Math.min(mandatory, cap) : Math.round(16 * density);
             }
+            panel.setAboveNavigationBar(nav.bottom > 0);
             v.setPadding(nav.left, top, nav.right, bottom);
             return insets;
         });

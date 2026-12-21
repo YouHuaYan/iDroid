@@ -96,6 +96,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private volatile float pixelScale;  // this screen's pixels for one of the panel's
     private final SharedPreferences phoneDisplayPrefs;
     private volatile boolean pixelPerfect;
+    private volatile boolean aboveNavigationBar;
     private boolean nativeSizeLayout;  // guarded by lock, with screen
     private final SharedPreferences.OnSharedPreferenceChangeListener phoneDisplayChanged = (prefs, key) -> {
         if (key == null || PhoneDisplay.PIXEL_PERFECT.equals(key)) refreshPixelPerfect(prefs);
@@ -743,6 +744,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         syncRotation();
     }
 
+    void setAboveNavigationBar(boolean above) {
+        if (aboveNavigationBar == above) return;
+        aboveNavigationBar = above;
+        if (getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
+    }
+
     /** The panel's rectangle, centered in the view. */
     private void layoutScreen(int width, int height) {
         int q = displayQuarterTurns(width, height);
@@ -789,7 +796,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (nativeSize) {
             w = frameWidth;
             h = frameHeight;
-        } else if (!watch && !mac && zoomButton == null && Math.abs(width / displayAspect - height) <= width / 320f) {
+        } else if (!watch && !mac && zoomButton == null
+                && (Math.abs(width / displayAspect - height) <= width / 320f
+                    || (aboveNavigationBar && PhoneDisplay.navigationSeam(width, height, w)))) {
             // A guest height rounded to an even point can leave a hairline at either edge.
             w = width;
             h = height;

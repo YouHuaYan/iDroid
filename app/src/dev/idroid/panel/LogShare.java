@@ -6,12 +6,15 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
+import android.os.PowerManager;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.nio.file.attribute.FileTime;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
@@ -42,7 +45,9 @@ final class LogShare {
         return archive(LogProvider.dir(c), out -> {
             File home = Kernel.home(c);
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c)
+                    + ThermalSnapshot.describe(new File("/sys"), thermalStatus(c)) + "\n"
                     + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
+                    + "\n- GPU driver: " + Gpu.driverSummary(c, home)
                     + "\n\n" + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
@@ -50,6 +55,18 @@ final class LogShare {
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
+    }
+
+    private static int thermalStatus(Context c) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                PowerManager power = c.getSystemService(PowerManager.class);
+                if (power != null) return power.getCurrentThermalStatus();
+            } catch (RuntimeException ignored) {
+                // Failure of the thermal service must not prevent sharing the logs.
+            }
+        }
+        return -1;
     }
 
     // A small, editable alternative to an archive. No logcat, crash reports or file listing.
@@ -169,12 +186,24 @@ final class LogShare {
         out.closeEntry();
     }
 
+    // A new boot may already have replaced the path. Date the file we actually opened.
+    private static long modified(RandomAccessFile file) {
+        try {
+            return android.system.Os.fstat(file.getFD()).st_mtime * 1000L;
+        } catch (android.system.ErrnoException | IOException ignored) {
+            return 0;
+        }
+    }
+
     /** A file's last bytes, with a line that says what was left out. */
     static void tail(ZipOutputStream out, String name, File f, long max) throws IOException {
         if (!f.isFile()) return;
         try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
             long len = r.length(), from = Math.max(0, len - max);
-            out.putNextEntry(new ZipEntry(name));
+            ZipEntry entry = new ZipEntry(name);
+            long time = modified(r);
+            if (time > 0) entry.setLastModifiedTime(FileTime.fromMillis(time));
+            out.putNextEntry(entry);
             if (from > 0) out.write(("[the first " + from + " of " + len + " bytes are left out]\n").getBytes("UTF-8"));
             // A boot can truncate the file and a running guest can keep appending.
             // Stop at EOF or the original end. Include the preceding byte in the scan
@@ -206,6 +235,7 @@ final class LogShare {
         File previous = new File(home, PREVIOUS);
         File tmp = null;
         try (RandomAccessFile in = new RandomAccessFile(new File(home, "ikernel.log"), "r")) {
+            long time = modified(in);
             long end = in.length();
             long start = Math.max(0, end - PREVIOUS_BYTES);
             in.seek(start == 0 ? 0 : start - 1);
@@ -224,6 +254,8 @@ final class LogShare {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(data, offset, data.length - offset);
             }
+            // Copying the tail on restart should not date the old failure to this boot.
+            if (time > 0) tmp.setLastModified(time);
             if (!tmp.renameTo(previous)) previous.delete();
             else tmp = null;
         } catch (IOException ignored) {

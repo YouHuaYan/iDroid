@@ -647,6 +647,30 @@ final class Gpu {
         return o;
     }
 
+    // The preference can change after a probe. The last recorded winner is
+    // not necessarily the driver running now. Keep the install stamp private.
+    static String driverSummary(Context c, File home) {
+        DriverMode mode = DriverMode.current(c);
+        File file = new File(home, DRIVER);
+        String prefix = "preference " + mode.name() + ", cached ";
+        if (!file.isFile()) return prefix + "none";
+        if (file.length() > 4096) return prefix + "invalid";
+        return prefix + cachedDriver(Kernel.lines(file), stamp(c, mode));
+    }
+
+    static String cachedDriver(List<String> saved, String currentStamp) {
+        if (saved.isEmpty()) return "none";
+        if (saved.size() < 2 || saved.size() > 3) return "invalid";
+        String mode = saved.size() == 3 ? saved.get(2) : "";
+        if (!mode.isEmpty() && !mode.equals("small") && !mode.equals("adapt")) return "invalid";
+        for (Driver driver : Driver.values()) {
+            if (driver.id.equals(saved.get(0)))
+                return driver.id + (mode.isEmpty() ? "" : "/" + mode)
+                        + (currentStamp.equals(saved.get(1)) ? " (stamp matches)" : " (stale)");
+        }
+        return "invalid";
+    }
+
     static String formatRecord(Attempt a, String stamp, boolean persistMode) {
         String mode = persistMode ? a.mode() : "";
         return a.driver.id + "\n" + stamp + "\n" + (mode.isEmpty() ? "" : mode + "\n");
