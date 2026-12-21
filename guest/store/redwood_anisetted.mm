@@ -3165,7 +3165,7 @@ struct AnisetteState {
 			long finalStatus = 0L;
 			NSString *finalURL = curURL;
 
-			for (unsigned redir = 0u, decoy = 0u, hop = 0u; redir <= 4u && hop < 16u; hop++) {
+			for (unsigned redir = 0u, decoy = 0u, hop = 0u; redir <= 4u && hop < 40u; hop++) {
 				NSString *sigB64 = nil;
 				try {
 					auto sigBytes = sap->sign(apple_auth::ByteView(
@@ -3232,9 +3232,9 @@ struct AnisetteState {
 				    locU.host.UTF8String ?: "none",
 				    sentCkNames.empty() ? "none" : sentCkNames.c_str(),
 				    jar.size(), (unsigned long)resp.length);
-				if (decoy < 8u && rw_auth_configurator_is_shield_decoy(st, respInst.length > 0u, hasLoc)) {
+				if (decoy < 32u && rw_auth_configurator_is_shield_decoy(st, respInst.length > 0u, hasLoc)) {
 					decoy++;
-					usleep((useconds_t)((decoy <= 2u) ? 300000 : ((decoy <= 5u) ? 500000 : 750000)));
+					usleep((useconds_t)((decoy <= 4u) ? 150000 : ((decoy <= 12u) ? 200000 : 250000)));
 					continue;
 				}
 				if ((st == 302L || st == 307L) && hasLoc && redir < 4u) {
