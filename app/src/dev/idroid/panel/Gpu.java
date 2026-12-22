@@ -217,8 +217,8 @@ final class Gpu {
             Device device = policy.device;
             File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
             String bundleAsset = device == Device.WATCH ? WATCH_BUNDLE : device == Device.MAC ? MAC_BUNDLE : BUNDLE;
-            if (device == Device.TV) {
-                // The one-time OTA import supplies the TV build of the guest driver.
+            if (device.importOnly()) {
+                // The one-time import supplies the tvOS build of the guest driver.
                 if (!new File(bundleDst, "reims-graphics").isFile()) return Collections.emptyList();
             } else if (!installBundle(c, bundleAsset, bundleDst)) {
                 boolean hasMacBundle = device == Device.MAC

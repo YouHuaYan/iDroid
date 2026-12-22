@@ -2541,7 +2541,7 @@ public final class SettingsActivity extends Activity {
         boolean now = d == Device.current(this);
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
-                .setMessage((d == Device.TV ? getString(R.string.settings_delete_tv_confirm_detail)
+                .setMessage((d.importOnly() ? getString(R.string.settings_delete_import_confirm_detail, d.name)
                         : getString(R.string.settings_delete_system_confirm_detail, d.name))
                         + (now ? "\n\n" + getString(R.string.settings_delete_system_running, d.name) : ""))
                 .setNegativeButton(android.R.string.cancel, null)
@@ -2569,7 +2569,7 @@ public final class SettingsActivity extends Activity {
                                 // The app opens again at the guide's firmware step: this device went
                                 // through the steps before it already. A root that could not be moved
                                 // is still there to boot, as after a switch.
-                                android.content.Intent open = d == Device.TV || d.installed(app)
+                                android.content.Intent open = d.importOnly() || d.installed(app)
                                         ? new android.content.Intent(app, MainActivity.class)
                                         : new android.content.Intent(app, SetupActivity.class).putExtra(SetupActivity.FIRMWARE_STEP, true);
                                 startActivity(open.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK

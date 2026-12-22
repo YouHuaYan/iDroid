@@ -100,12 +100,14 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
 
 static bool g_test_mac = false;
 static bool g_test_tv = false;
+static bool g_test_homeview = false;
 
 namespace identity {
 unsigned display_scale() { return 2; }
 bool mac() { return g_test_mac; }
-bool tv() { return g_test_tv; }
-bool phone() { return !g_test_mac && !g_test_tv; }
+bool homeview() { return g_test_homeview; }
+bool tv() { return g_test_tv || homeview(); }
+bool phone() { return !g_test_mac && !tv(); }
 const Identity& get() {
   static Identity i;
   return i;
@@ -2045,6 +2047,56 @@ static void test_surface_copyout() {
   expect("empty surface OOL reply does not touch destination", read_value(1, page), 0);
   munmap(mem, page * 2);
 }
+static void test_user_volume() {
+  std::string match, type;
+  putCStr(match, "<dict><key>IOProviderClass</key><string>AppleAPFSContainer</string></dict>");
+  put32(type, 0);
+  const auto iter = ask_port(2804, mig::Kobj::kIoObject, 0, match);
+  const auto node = ask_port(2802, mig::Kobj::kIoIterator, iter);
+  const auto conn = ask_port(2862, mig::Kobj::kIoObject, node, type);
+  expect("open APFS container", conn != ~0ull, 1);
+  if (conn == ~0ull) return;
+  char request[504] = "apfsuuid";
+  strcpy(request + 56, "00000000-0000-4000-8000-000000000001");
+  auto create = [&] { return call_method(conn, 0, {}, request, sizeof request, 4); };
+  uint32_t index = 7;
+  auto role = [&] { return call_method(conn, 9, {}, &index, sizeof index, 2); };
+  expect("no extra User volume on phone", role().ret != 0, 1);
+  expect("phone cannot create guest volume", create().ret != 0, 1);
+  g_test_homeview = true;
+  request[56] = '/';
+  expect("reject malformed guest volume label", create().ret != 0, 1);
+  request[56] = '0';
+  auto reply = create();
+  expect("create guest volume", reply.ret, 0);
+  expect("guest volume index", inbandFrom(std::string(reply.payload.begin(), reply.payload.end())) ==
+                                    std::string(reinterpret_cast<char*>(&index), 4), 1);
+  reply = role();
+  expect("guest User role", inbandFrom(std::string(reply.payload.begin(), reply.payload.end())) ==
+                                 std::string("\x02\0", 2), 1);
+  expect("repeat guest volume request", create().ret, 0);
+  auto lookup = [](const std::string& name) {
+    std::string filter;
+    putCStr(filter, ("<dict><key>IONameMatch</key><string>" + name + "</string></dict>").c_str());
+    return ask_port(2873, mig::Kobj::kIoMain, 0, filter);
+  };
+  const auto volume = lookup(request + 56);
+  expect("find volume by persona name", volume != ~0ull, 1);
+  if (volume != ~0ull) {
+    std::string result, plane, path;
+    expect("read volume name", ask(2810, volume, {}, &result), 0);
+    expect("name round trip", cstrFrom(result) == request + 56 && lookup(cstrFrom(result)) == volume, 1);
+    putCStr(plane, "IOService");
+    expect("read guest path", ask(2826, volume, plane, &result), 0);
+    expect("path uses persona", cstrFrom(result) == std::string("IOService:/AppleAPFSContainer/") + (request + 56), 1);
+    putCStr(path, cstrFrom(result).c_str());
+    expect("path round trip", ask_port(2809, mig::Kobj::kIoMain, 0, path) == volume, 1);
+  }
+  request[56] = '1';
+  expect("preserve existing guest volume", create().ret != 0, 1);
+  g_test_homeview = false;
+}
+
 int main() {
   test_swap();
   const char* tmp = getenv("TMPDIR");
@@ -2163,6 +2215,16 @@ int main() {
       {"props", Val::dictOf({})},
       {"children", Val::arrOf({})},
   });
+  Val guest = Val::dictOf({
+      {"name", Val("Guest")}, {"class", Val("AppleAPFSVolume")},
+      {"chain", Val::arrOf({Val("AppleAPFSVolume"), Val("IOService")})},
+      {"id", Val(24)}, {"planes", Val(1)},
+  });
+  Val apfs = Val::dictOf({
+      {"name", Val("AppleAPFSContainer")}, {"class", Val("AppleAPFSContainer")},
+      {"chain", Val::arrOf({Val("AppleAPFSContainer"), Val("IOService")})},
+      {"id", Val(23)}, {"planes", Val(1)}, {"children", Val::arrOf({guest})},
+  });
   Val keystore = Val::dictOf({
       {"name", Val("AppleKeyStore")},
       {"class", Val("AppleKeyStore")},
@@ -2206,7 +2268,7 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), physicalDisk, hid_node("buttons", 22, 0x0C, 1)})},
+      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), physicalDisk, hid_node("buttons", 22, 0x0C, 1), apfs})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -2409,6 +2471,7 @@ int main() {
   test_carplay_touch();
   test_interrupted_carplay_detach();
   test_keystore();
+  test_user_volume();
   test_aks_ref_key_dispatch();
 
   // Battery interest registration must succeed when the battery link is enabled even

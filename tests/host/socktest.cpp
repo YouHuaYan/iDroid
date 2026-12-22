@@ -50,6 +50,7 @@
 #include "../../kernel/tcp_endpoints.h"
 #include "../../kernel/trap.h"
 #include "../../kernel/vm.h"
+#include "../../kernel/wifi.h"
 
 static std::string test_root = "/";
 static uint32_t route_addr;  // the IPv4 source address, 0 when there is no route
@@ -108,6 +109,16 @@ bool is_inherited_writable(int) { return false; }
 bool is_writable_fd(int) { return false; }
 }  // namespace torch
 namespace wifi {
+CarPlayLink active;
+int binds;
+BindResult bind_result;
+bool allow_watch = true;
+CarPlayLink carplay_link() { return active; }
+BindResult bind_carplay_socket(int, const CarPlayLink& link) {
+  ++binds;
+  return active == link ? bind_result : BindResult::kNotSent;
+}
+bool watch_carplay_socket(int, const CarPlayLink& link, int) { return allow_watch && active == link; }
 bool enabled() { return false; }
 int open_kev_socket() { return -1; }
 void on_fd_closed(int) {}
@@ -158,6 +169,8 @@ int snapshot_net(NetSnapshot* out, int max_out) {
 
 namespace idroid::trap {
 static int pending_receiver = -1;
+bool stale_carplay_socket(int fd);
+int carplay_socket_alias(int closing, dev_t dev, ino_t ino);
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
 bool is_open_receiver(int fd) { return fd >= 0 && fd == pending_receiver; }
 bool net_call(int n, const uint64_t* a, Sys* out);
@@ -247,6 +260,148 @@ static void darwin_in(size_t off, uint16_t port, uint32_t addr) {
 static bool readable(int fd, int ms = 0) {
   pollfd p{fd, POLLIN, 0};
   return poll(&p, 1, ms) == 1 && (p.revents & POLLIN);
+}
+
+// Simulate Network.bindSocket with loopback only. No test traffic leaves
+// the machine. The real Wi-Fi link rejects loopback addresses (wifitest).
+static void carplay_callbacks() {
+  auto close_socket = [](int fd) {
+    trap::net_fd_closed(fd);
+    close(fd);
+  };
+  auto open = [](int type) { return static_cast<int>(call(B_socket, {2, uint64_t(type), 0}).v0); };
+  auto bind_zero = [](int fd) {
+    darwin_in(kAddr, 0, 0);
+    return call(B_bind, {uint64_t(fd), G(kAddr), 16});
+  };
+  const uint32_t ip = htonl(INADDR_LOOPBACK);
+  wifi::active = {ip, htonl(0xff000000), ip, 7, 1};
+  int ordinary = open(SOCK_STREAM);
+  check("other service cannot bind to the display", !bind_zero(ordinary).err && !wifi::binds);
+  close_socket(ordinary);
+  strcpy(g_exe_path, "/usr/libexec/airplayd");
+  const int unreachable = darwin::err(ENETUNREACH);
+  for (bool acknowledged : {false, true}) {
+    wifi::bind_result = acknowledged ? wifi::BindResult::kConfirmed : wifi::BindResult::kUnconfirmed;
+    wifi::allow_watch = !acknowledged;
+    int denied = open(SOCK_STREAM);
+    int alias = dup(denied);
+    if (alias >= 0) trap::necp_duplicated(denied, alias);
+    check("unconfirmed binding or watcher failure refuses the request", bind_zero(denied).err == unreachable);
+    int attempts = wifi::binds;
+    wifi::allow_watch = true;
+    wifi::bind_result = wifi::BindResult::kConfirmed;
+    check("no retry on an uncertain socket", bind_zero(denied).err == unreachable && wifi::binds == attempts);
+    close_socket(denied);
+    ++wifi::active.epoch;
+    check("new session cannot inherit failed binding through dup",
+          alias >= 0 && call(B_listen, {uint64_t(alias), 1}).err == unreachable);
+    if (alias >= 0) close_socket(alias);
+  }
+  wifi::binds = 0;
+  wifi::bind_result = wifi::BindResult::kNotSent;
+
+  int listener = open(SOCK_STREAM);
+  check("allow retry only before descriptor transfer", bind_zero(listener).err == unreachable);
+  wifi::bind_result = wifi::BindResult::kConfirmed;
+  auto r = bind_zero(listener);
+  check("scoped ephemeral bind", !r.err && wifi::binds == 2);
+  if (!r.err) {
+    sockaddr_in local{};
+    socklen_t len = sizeof local;
+    check("callback bound to one local IPv4", !getsockname(listener, reinterpret_cast<sockaddr*>(&local), &len) &&
+          local.sin_addr.s_addr == ip && local.sin_port);
+    check("scoped callback listen", !call(B_listen, {uint64_t(listener), 2}).err);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      int peer = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+      bool started = !connect(peer, reinterpret_cast<sockaddr*>(&local), len) || errno == EINPROGRESS;
+      bool arrived = started && readable(listener, 1000);
+      check("callback arrived on loopback", arrived);
+      if (arrived) {
+        if (attempt == 1) wifi::active.peer = htonl(0x7f000002);
+        if (attempt == 2) ++wifi::active.epoch;
+        auto accepted = call(B_accept, {uint64_t(listener), 0, 0});
+        check(attempt == 0 ? "accept current display" :
+              attempt == 1 ? "refuse queued callback from another peer" : "refuse callback from old session",
+              attempt ? accepted.err == darwin::err(ECONNABORTED) : !accepted.err);
+        wifi::active.peer = ip;
+        if (!accepted.err) {
+          int live = static_cast<int>(accepted.v0);
+          int alias = dup(live);
+          if (alias >= 0) trap::necp_duplicated(live, alias);
+          struct stat st{};
+          check("identify accepted callback", alias >= 0 && !fstat(live, &st));
+          close_socket(live);
+          check("surviving callback alias retains scope", alias >= 0 && !trap::stale_carplay_socket(alias) &&
+                trap::carplay_socket_alias(live, st.st_dev, st.st_ino) == alias);
+          ++wifi::active.epoch;
+          check("callback alias stops accepting writes on session rollover", trap::stale_carplay_socket(alias) &&
+                call(B_sendto, {uint64_t(alias), G(kData), 1, 0, 0, 0}).err == unreachable);
+          --wifi::active.epoch;
+          if (alias >= 0) close_socket(alias);
+          check("last close drops the callback", trap::carplay_socket_alias(live, st.st_dev, st.st_ino) < 0);
+        }
+      }
+      close(peer);
+    }
+  }
+  close_socket(listener);
+  int udp = open(SOCK_DGRAM);
+  int before_bind = dup(udp);
+  if (before_bind >= 0) trap::necp_duplicated(udp, before_bind);
+  darwin_in(kAddr, htons(5353), htonl(0x7f000002));
+  auto connect_udp = [&] { return call(B_connect, {uint64_t(udp), G(kAddr), 16}); };
+  check("same prefix is not a display route", !connect_udp().err && wifi::binds == 2);
+  darwin_in(kAddr, htons(50116), ip);
+  check("clock socket follows peer", !connect_udp().err && wifi::binds == 3);
+  darwin_in(kAddr, htons(50116), htonl(0x7f000002));
+  check("bound clock socket cannot reach a different peer", connect_udp().err == darwin::err(ENETUNREACH));
+  darwin_in(kAddr, htons(50116), ip);
+  wifi::active = {};
+  check("expired clock socket stays off the default route", connect_udp().err == darwin::err(ENETUNREACH));
+  close_socket(udp);
+  struct stat clock_socket{};
+  check("clock alias predating bind is revocable", before_bind >= 0 && !fstat(before_bind, &clock_socket) &&
+        trap::stale_carplay_socket(before_bind) &&
+        trap::carplay_socket_alias(udp, clock_socket.st_dev, clock_socket.st_ino) == before_bind);
+  if (before_bind >= 0) close_socket(before_bind);
+  // A simulated loopback display has no physical interface for mDNS.
+  // An explicit response must fail instead of using an unrelated uplink.
+  strcpy(g_exe_path, "/usr/sbin/mDNSResponder");
+  wifi::active = {ip, htonl(0xff000000), ip, 8, 3};
+  int mdns = open(SOCK_DGRAM);
+  darwin_in(kAddr, htons(5353), ip);
+  auto reply = call(B_sendto, {uint64_t(mdns), G(kData), 1, 0, G(kAddr), 16});
+  check("mDNS requires the matching interface", reply.err == darwin::err(ENETUNREACH) && wifi::binds == 3);
+  // The same mDNSResponder socket also sends on lo0. Model a different
+  // display address with no backing interface, keeping all traffic local.
+  wifi::active.local = htonl(0x7f000002);
+  auto send_mdns = [&](uint32_t index, uint32_t source) {
+    struct Header {
+      uint64_t name;
+      uint32_t name_len, pad0;
+      iovec* iov;
+      int32_t count, pad1;
+      uint64_t control;
+      uint32_t control_len, flags;
+    };
+    const uint32_t pkt[] = {24, IPPROTO_IP, 26 /* Darwin IP_PKTINFO */, index, source, 0};
+    memcpy(gmem + kData + 16, pkt, sizeof pkt);
+    *P<iovec>(kPeer) = {gmem + kData, 1};
+    *P<Header>(kLen) = {G(kAddr), 16, 0, P<iovec>(kPeer), 1, 0, G(kData + 16), sizeof pkt, 0};
+    return call(B_sendmsg, {uint64_t(mdns), G(kLen), 0});
+  };
+  check("mDNS keeps an explicit source address", !send_mdns(0, ip).err);
+  check("mDNS keeps an explicit loopback interface", !send_mdns(1, 0).err);
+  check("mDNS with empty packet info still needs the display", send_mdns(0, 0).err == unreachable);
+  check("mDNS with display source still needs its interface", send_mdns(0, wifi::active.local).err == unreachable);
+  int ttl = 0;
+  darwin_in(kAddr, htons(5353), htonl(0xe00000fb));
+  check("multicast mDNS keeps lo0 during a display session",
+        !setsockopt(mdns, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl) && !send_mdns(1, ip).err);
+  close_socket(mdns);
+  wifi::active = {};
+  strcpy(g_exe_path, "/data/local/tmp/idroid/socktest");
 }
 
 // Stop the old owner between the stale probe and unlink. Give the replacement
@@ -906,6 +1061,8 @@ int main() {
   ipv4_control_prefix();
   rights_control_truncation();
   socket_buffer_sizes();
+
+  carplay_callbacks();
 
   // Exercise the Mac socket snapshots with a private table.
   static tcp_endpoints::Bucket buckets[tcp_endpoints::kBuckets]{};

@@ -180,6 +180,8 @@
     <string name="ipa_phone_only">App 只能安装到 iPhone 或 iPad：请先在设置中切换。</string>
     <string name="ipa_read_failed">无法读取 %1$s。</string>
 
+    <string name="homeview_zoom_guest">将双指手势交给 HomeView</string>
+    <string name="homeview_zoom_panel">用双指缩放 HomeView 屏幕</string>
     <string name="pad_zoom_guest">将双指手势交给 iPadOS</string>
     <string name="pad_zoom_panel">用双指缩放 iPad 屏幕</string>
     <string name="settings_pad_zoom">面板缩放</string>
@@ -272,7 +274,7 @@
     <string name="settings_delete_system_choose">删除哪个系统？</string>
     <string name="settings_delete_system_confirm">删除 %2$s 的 %1$s？</string>
     <string name="settings_delete_system_confirm_detail">里面的应用和数据会一起删除。要再用 %1$s，需要重新下载并准备固件。</string>
-    <string name="settings_delete_tv_confirm_detail">其中的应用和数据也会删除。要再次使用 Apple TV，请从电脑重新导入 tvOS。</string>
+    <string name="settings_delete_import_confirm_detail">其中的应用和数据也会删除。要再次使用 %1$s，请从电脑重新导入系统。</string>
     <string name="settings_delete_system_running">%1$s 会先关机。</string>
     <string name="settings_delete_system_delete">删除</string>
     <string name="settings_delete_system_done">系统已删除，释放了 %1$s</string>

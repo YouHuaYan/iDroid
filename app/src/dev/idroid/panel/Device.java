@@ -12,7 +12,8 @@ import java.nio.file.Files;
 /**
  * Each device has its own firmware. tools/fwprep/install.go lists the downloadable ones.
  * The iPhone uses files/ itself. Apple Watch, iPad and Mac use files/watch/, files/pad/
- * and files/mac/ respectively. An imported TV uses files/tv/. The welcome screen or Settings
+ * and files/mac/ respectively. Imports use files/tv/ and files/homeview/.
+ * The welcome screen or Settings
  * selects one device at a time and records its model in files/device, absent for the phone.
  */
 enum Device {
@@ -73,6 +74,10 @@ enum Device {
             new long[] {43125L, 32865328L, 2415919104L, 11274289152L},
             new long[] {18_000_000_000L, 6_440_000_000L, 10_000_000L, 10_000_000L, 300_000_000L},
             65_000_000_000L, 16f / 9f, 1920),
+    /** Imported over ADB with a tvOS Metal client built from the installed APK. */
+    HOMEVIEW("HomeAccessory17,1", "Apple HomeView", "HomeView", "HomeView Software", "27.3", "24V669", "homeview",
+            "", 0, new String[] {"DeviceTree.j490ap.im4p"}, new long[] {0},
+            new long[5], 0, 1f, 1088),
     /** Imported once over ADB. No IPSW exists, so never offer it for download. */
     TV("AppleTV14,1", "Apple TV 4K", "Apple TV", "tvOS", "27.3", "24K312", "tv",
             "", 0, new String[] {"DeviceTree.j255ap.im4p"}, new long[] {0},
@@ -166,7 +171,13 @@ enum Device {
     }
 
     static Device[] available(Context c) {
-        return TV.installed(c) ? new Device[] {PHONE, PAD, MAC, WATCH, TV} : listed();
+        java.util.ArrayList<Device> devices = new java.util.ArrayList<>(java.util.Arrays.asList(listed()));
+        for (Device d : values()) if (d.importOnly() && d.installed(c)) devices.add(d);
+        return devices.toArray(new Device[0]);
+    }
+
+    boolean importOnly() {
+        return this == TV || this == HOMEVIEW;
     }
 
     /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */
@@ -321,7 +332,7 @@ enum Device {
         d = PHONE;
         try {
             String name = new String(Files.readAllBytes(choice(c).toPath()), StandardCharsets.UTF_8).trim();
-            for (Device x : values()) if (x.model.equals(name) && (x != TV || x.installed(c))) d = x;
+            for (Device x : values()) if (x.model.equals(name) && (!x.importOnly() || x.installed(c))) d = x;
         } catch (IOException e) {
             // no choice made: the phone
         }
