@@ -58,8 +58,8 @@ HTML_LANG = {"en": "en", "zh": "zh-Hans"}
 OG_LOCALE = {"en": "en_US", "zh": "zh_CN"}
 OG_IMAGE = {"en": "/og.jpg", "zh": "/og-zh.jpg"}
 OG_ALT = {
-    "en": "iDroid: Run iOS on Android. Open an app, you're in iOS. No flashing, no root, no emulation, open source.",
-    "zh": "iDroid：在安卓上运行 iOS。打开 App，就是 iOS。不刷机、不 root、没有模拟器、开源。",
+    "en": "iDroid: Run iOS on Android, and iPadOS, macOS, watchOS and tvOS too. No flashing, no root, no emulation, open source.",
+    "zh": "iDroid：在安卓上运行 iOS，还有 iPadOS、macOS、watchOS 和 tvOS。不刷机、不 root、没有模拟器、开源。",
 }
 HOME = {"en": "Home", "zh": "首页"}
 RELEASES = {"en": "Releases", "zh": "版本"}
