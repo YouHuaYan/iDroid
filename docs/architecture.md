@@ -215,7 +215,8 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   every phone, which it does not do with a swipe up from the bottom. Before Android 14 the
   edge is the one the panel saw the touch come down at before Android took it. The whole
   right edge is Android's for this, so an iOS app's own swipe from that edge (Safari's
-  forward) does not reach it.
+  forward) does not reach it, unless **Right-edge back gesture goes Home** is turned off
+  (iPhone only).
   macOS uses native touchscreen input by default, including app-supported multi-finger
   gestures. Choose a mode under **Settings → Navigation and input → macOS touch input**
   or hold the pointer button on the key bar. **Touch as mouse** positions the cursor

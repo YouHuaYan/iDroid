@@ -46,6 +46,7 @@
 #include "bsd_aio.h"
 #include "bsd_lock.h"
 #include "bsd_fd.h"
+#include "codesign_parse.h"
 #include "commpage.h"
 #include "cpu_topo.h"
 #include "diskimage.h"
@@ -1535,7 +1536,6 @@ Sys do_fcntl(const uint64_t* a) {
     case 61:   // F_ADDFILESIGS
     case 97:   // F_ADDFILESIGS_RETURN (dyld: code signature registered; nothing to check)
     case 98:   // F_CHECK_LV
-    case 83:   // F_ADDFILESIGS_FOR_DYLD_SIM
     case 104:  // F_ADDFILESUPPL
       if (cmd == 97 && arg) {
         // fsignatures_t.fs_file_start <- end of the signed range: say the whole file
@@ -1543,6 +1543,34 @@ Sys do_fcntl(const uint64_t* a) {
         if (fstat(fd, &st) == 0) memcpy(gp<uint8_t>(arg), &st.st_size, 8);
       }
       return Sys::ok();
+    case 83: {  // F_ADDFILESIGS_FOR_DYLD_SIM: dyld_sim hands over its signature and reads back
+      // where the range that signature covers ends. Left at zero, the loader aborts with
+      // "code signature does not cover all of dyld_sim": it requires the reported end to reach
+      // the start of the signature. XNU answers with the end of the range the blob signs.
+      struct FSignatures {
+        int64_t file_start;
+        uint64_t blob_start;
+        uint64_t blob_size;
+      } sig;
+      struct stat st;
+      if (!copy_in(&sig, arg, sizeof sig)) return Sys::fail(d::EFAULT_);
+      if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
+      if (!S_ISREG(st.st_mode) || sig.file_start < 0 || sig.blob_size == 0)
+        return Sys::fail(d::EINVAL_);
+      const uint64_t size = static_cast<uint64_t>(st.st_size);
+      const uint64_t start = static_cast<uint64_t>(sig.file_start);
+      if (start > size || sig.blob_start > size - start ||
+          sig.blob_size > size - start - sig.blob_start)
+        return Sys::fail(d::EINVAL_);
+      uint32_t signed_end = 0;
+      if (!codesign_parse::read_superblob_code_limit(fd, start + sig.blob_start, sig.blob_size,
+                                                     &signed_end))
+        return Sys::fail(d::EINVAL_);
+      // Relative to the start of the image and rounded up to the signing page, which is the
+      // end XNU reports; dyld_sim compares it against where its own signature begins.
+      const int64_t end = static_cast<int64_t>(signed_end);
+      return copy_out(arg, &end, sizeof end) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }
     case 7: case 8: case 9:      // F_GETLK, F_SETLK, F_SETLKW
     case 10: case 93:            // F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT
     case 90: case 91: case 92:    // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
@@ -3206,6 +3234,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_fstatat64: {
       char hp[path::kMax];
       if (static_cast<uint32_t>(a[3]) & ~d::AT_STAT_FLAGS_) return Sys::fail(d::EINVAL_);
+      // AT_FDONLY: XNU stats the descriptor and ignores the name, which may be NULL (mds
+      // checks each volume it indexes with fstatat(fd, NULL, &st, AT_REALDEV | AT_FDONLY)).
+      // AT_FDCWD is no descriptor: EBADF.
+      if (a[3] & 0x400) {
+        if (static_cast<int32_t>(a[0]) == -2 /*AT_FDCWD*/) return Sys::fail(d::EBADF_);
+        uint64_t args[2] = {a[0], a[2]};
+        return bsd(c, B_fstat64, args);
+      }
       // ditto and a bundle's copyfile ask with AT_SYMLINK_NOFOLLOW_ANY: a last link they are
       // told is a folder or a file is copied as one (a framework's Versions/Current, ...).
       const bool no_links = a[3] & d::AT_SYMLINK_NOFOLLOW_ANY_;
@@ -4157,6 +4193,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_terminate_with_payload: case B_abort_with_payload: {
       // abort_with_payload(reason_namespace, reason_code, payload, size, reason_string, flags)
       uint64_t str = n == B_abort_with_payload ? a[4] : a[5];
+      // terminate_with_payload names one process: XNU refuses pid <= 0 (EINVAL) before it
+      // looks at anything else. kill would take it as a process group.
+      if (n == B_terminate_with_payload && static_cast<int32_t>(a[0]) <= 0) return Sys::fail(d::EINVAL_);
       if (n == B_terminate_with_payload && static_cast<int32_t>(a[0]) != proc::self_pid()) {
         // terminate_with_payload(pid, namespace, code, payload, size, reason_string, flags):
         // another process (RunningBoard ending an app or extension): SIGKILL with a reason.

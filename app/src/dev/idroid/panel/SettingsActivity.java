@@ -115,7 +115,7 @@ public final class SettingsActivity extends Activity {
             return;
         }
         if (page == Page.MAC_DESKTOP) {
-            String desc = describeDisplay(MacExternalDisplay.pickDisplay(this));
+            String desc = describeDisplay(ExternalDisplay.pickDisplay(this));
             if (!desc.equals(lastMacDisplayDesc)) render();
         }
     }
@@ -762,7 +762,7 @@ public final class SettingsActivity extends Activity {
     private java.util.List<android.content.res.Resources> searchLocaleResources() {
         if (searchLocaleResources == null) {
             searchLocaleResources = new java.util.ArrayList<>();
-            String[] tags = {"en", "tr", "ja", "zh", "zh-Hant", "in", "ko", "ru"};
+            String[] tags = {"en", "tr", "ja", "zh", "zh-Hant", "in", "ms", "ko", "ru", "th", "hi", "pl", "uk", "fil", "nl", "ro", "cs", "bn"};
             android.content.res.Configuration base =
                     new android.content.res.Configuration(getResources().getConfiguration());
             for (String tag : tags) {
@@ -1736,7 +1736,7 @@ public final class SettingsActivity extends Activity {
         }
         if (current == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            boolean rightHome = prefs.getBoolean(MainActivity.RIGHT_EDGE_HOME, false);
+            boolean rightHome = prefs.getBoolean(MainActivity.RIGHT_EDGE_HOME, true);
             ui.switchRow(g, getString(R.string.settings_right_edge_home),
                     getString(rightHome ? R.string.settings_right_edge_home_on : R.string.settings_right_edge_home_off),
                     rightHome, (button, checked) -> {
@@ -2681,7 +2681,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private String desktopSummary() {
-        Display ext = MacExternalDisplay.pickDisplay(this);
+        Display ext = ExternalDisplay.pickDisplay(this);
         if (ext != null) return getString(R.string.mac_desktop_summary_connected, describeDisplay(ext));
         MacDesktop.Config cfg = MacDesktopPrefs.load(this);
         if (!cfg.enabled) return getString(R.string.mac_desktop_summary_off);
@@ -2695,7 +2695,7 @@ public final class SettingsActivity extends Activity {
         java.util.Set<MacDesktop.VideoCodec> availableCodecs = cfg.mode.usesScrcpy()
                 ? MacDesktopPrefs.availableVideoCodecs() : java.util.Collections.emptySet();
         int[] dm = currentTargetDisplayMetrics();
-        Display ext = MacExternalDisplay.pickDisplay(this);
+        Display ext = ExternalDisplay.pickDisplay(this);
         lastMacDisplayDesc = describeDisplay(ext);
         boolean devOn = Setup.developerOptions(this);
         boolean adbOn = MacDesktopPrefs.isUsbDebuggingEnabled(this);
