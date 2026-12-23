@@ -37,9 +37,19 @@ sed -e '/^<rect /d' -e 's/width="400" height="400"/width="1024" height="1024"/' 
   site/idroid-logo.svg > "$O/Logo.svg"
 sed '/#F5F5F7/d' "$O/Logo.svg" > "$icon/Assets/Robot.svg"
 sed '/#3DDC84/d' "$O/Logo.svg" > "$icon/Assets/Details.svg"
-xcrun actool "$icon" --compile "$app" --platform iphoneos --minimum-deployment-target 26.0 \
+if ! xcrun actool "$icon" --compile "$app" --platform iphoneos --minimum-deployment-target 26.0 \
   --target-device iphone --target-device ipad --app-icon AppIcon \
-  --output-partial-info-plist "$O/icons.plist"
+  --output-partial-info-plist "$O/icons.plist"; then
+  if [ -d "$HOME/idroid-prebuilt-icons" ]; then
+    echo "build-installer.sh: actool unavailable, using prebuilt icons from $HOME/idroid-prebuilt-icons" >&2
+    cp "$HOME/idroid-prebuilt-icons/icons.plist" "$O/icons.plist"
+    cp "$HOME/idroid-prebuilt-icons/AppIcon60x60@2x.png" "$app/"
+    cp "$HOME/idroid-prebuilt-icons/AppIcon76x76@2x~ipad.png" "$app/"
+    cp "$HOME/idroid-prebuilt-icons/Assets.car" "$app/"
+  else
+    exit 1
+  fi
+fi
 /usr/libexec/PlistBuddy -c "Merge $O/icons.plist" "$app/Info.plist"
 cp guest/share/Extension.plist "$ext/Info.plist"
 build_share() {
