@@ -3053,6 +3053,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       const bool by_fd = n == B_fchmod_extended;
       const int fd = by_fd ? static_cast<int>(a[0]) : -1;
       if (!by_fd && (e = at(d::AT_FDCWD_, a[0], true, hp))) { *out = Sys::fail(e); return true; }
+      if (by_fd && sandbox::fd_denied(fd, true)) { *out = Sys::fail(d::EPERM_); return true; }
       if (!by_fd && sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       if (by_fd ? d::is_read_only_fd(fd) : d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       const int r = d::chmod_extended(by_fd ? nullptr : hp, fd, static_cast<uint32_t>(a[1]),
@@ -3085,14 +3086,6 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_fchmod: {
       if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
       int r = d::set_guest_mode(nullptr, static_cast<int>(a[0]), static_cast<uint32_t>(a[1]));
-      *out = r ? Sys::fail(r) : Sys::ok();
-      return true;
-    }
-    case B_fchmod_extended: {
-      // (fd, uid, gid, mode, xsecurity): chmod_extended() on a descriptor.
-      if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
-      int r = fchmod_extended(static_cast<int>(a[0]), static_cast<uint32_t>(a[1]),
-                              static_cast<uint32_t>(a[2]), static_cast<int32_t>(a[3]));
       *out = r ? Sys::fail(r) : Sys::ok();
       return true;
     }
