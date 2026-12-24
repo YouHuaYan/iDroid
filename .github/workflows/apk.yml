@@ -119,6 +119,7 @@ jobs:
           scripts/build-dns.sh
           scripts/build-location.sh
           scripts/build-cellular.sh
+          scripts/build-stopwatch.sh
       - uses: actions/cache@v6
         with:
           path: |
