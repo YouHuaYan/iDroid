@@ -222,6 +222,8 @@ void guest_signals_on_exec(ThreadHost* th);
 // pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
 // thread that will run guest code takes it in thread_prepare).
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg);
+// The same for a thread that will run guest code, which sets its own niceness (threads.cpp).
+int create_guest_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg);
 
 // Installs the signal handlers (process-wide) and the seccomp filter that traps every
 // `svc` issued from the guest range (inherited by new threads and forks).

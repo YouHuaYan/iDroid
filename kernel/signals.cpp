@@ -99,7 +99,21 @@ static bool is_fault_darwin_sig(int dsig) {
 
 static constexpr uint32_t kUncatchableDarwinMask = (1u << (9 - 1)) | (1u << (17 - 1));
 
-int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+namespace {
+struct HostStart {
+  void* (*main)(void*);
+  void* arg;
+};
+void* host_start(void* p) {
+  const HostStart s = *static_cast<HostStart*>(p);
+  delete static_cast<HostStart*>(p);
+  threads::g_nice_reset_new_thread();
+  return s.main(s.arg);
+}
+}  // namespace
+
+static int create_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg,
+                         bool helper) {
   sigset_t set, old;
   sigemptyset(&set);
   sigaddset(&set, kDumpSignal);
@@ -111,9 +125,19 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
   }
   pthread_sigmask(SIG_BLOCK, &set, &old);
   auto placement = home_cores::before_clone();
-  int r = pthread_create(t, attr, main, arg);
+  HostStart* start = helper && threads::g_nice_reset_new_thread ? new HostStart{main, arg} : nullptr;
+  int r = start ? pthread_create(t, attr, host_start, start) : pthread_create(t, attr, main, arg);
+  if (r) delete start;
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
   return r;
+}
+
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+  return create_thread(t, attr, main, arg, true);
+}
+
+int create_guest_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+  return create_thread(t, attr, main, arg, false);
 }
 
 // kDumpSignal reaches guest threads only: the signal entry finds a thread's block from its
@@ -423,6 +447,17 @@ void apply_darwin_mask_to_sigset(uint32_t dmask, sigset_t* set) {
   }
 }
 
+namespace {
+
+// Reads guest memory that may not be mapped: false where any of it is not.
+bool read_guest(uint64_t addr, void* out, size_t n) {
+  iovec local = {out, n}, remote = {reinterpret_cast<void*>(addr), n};
+  return process_vm_readv(static_cast<pid_t>(syscall(SYS_getpid)), &local, 1, &remote, 1, 0) ==
+         static_cast<ssize_t>(n);
+}
+
+}  // namespace
+
 bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const GuestSigAction& act,
                                 const siginfo_t* lsi, int32_t sender_pid, uint32_t saved_dmask,
                                 bool from_host_signal) {
@@ -432,13 +467,14 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const 
   bool use_alt = false;
   if ((act.flags & kDarwinSaOnstack) && th && !(th->altstack_flags & kDarwinSsDisable) &&
       !th->on_altstack && th->altstack_sp && th->altstack_size >= sizeof(DarwinSigFrame) + 128) {
+    if (th->altstack_sp > UINT64_MAX - th->altstack_size) trap::guest_crashed(SIGILL);
     frame_sp = (th->altstack_sp + th->altstack_size - sizeof(DarwinSigFrame)) & ~15ull;
     use_alt = true;
   } else {
-    if (m.sp < sizeof(DarwinSigFrame) + 128) return false;
+    if (m.sp < sizeof(DarwinSigFrame) + 128) trap::guest_crashed(SIGILL);
     frame_sp = (m.sp - 128 - sizeof(DarwinSigFrame)) & ~15ull;
   }
-  if (!vm::range_in_guest(frame_sp, sizeof(DarwinSigFrame))) return false;
+  if (!vm::range_in_guest(frame_sp, sizeof(DarwinSigFrame))) trap::guest_crashed(SIGILL);
 
   DarwinSigFrame frame{};
   frame.si.signo = dsig;
@@ -486,7 +522,7 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const 
     frame.mc.ns.fpcr = fp->fpcr;
   }
 
-  memcpy(reinterpret_cast<void*>(frame_sp), &frame, sizeof frame);
+  if (!trap::copy_out(frame_sp, &frame, sizeof frame)) trap::guest_crashed(SIGILL);
 
   uint32_t new_dmask = saved_dmask | act.mask;
   if (!(act.flags & kDarwinSaNodefer)) new_dmask |= 1u << (dsig - 1);
@@ -1252,22 +1288,16 @@ bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void
 
 void log_guest_frames(uint64_t fp) {
   // Frame-pointer walk through guest frames.
-  for (int i = 0; i < 32 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
-    uint64_t next = reinterpret_cast<uint64_t*>(fp)[0], ret = reinterpret_cast<uint64_t*>(fp)[1];
-    logf("  frame %2d %#llx", i, (unsigned long long)(ret & 0x0000007FFFFFFFFFull));
-    if (next <= fp) break;
-    fp = next;
+  for (int i = 0; i < 32 && (fp & 7) == 0 && vm::range_in_guest(fp, 16); ++i) {
+    uint64_t pair[2];
+    if (!read_guest(fp, pair, sizeof pair)) break;
+    logf("  frame %2d %#llx", i, (unsigned long long)(pair[1] & 0x0000007FFFFFFFFFull));
+    if (pair[0] <= fp) break;
+    fp = pair[0];
   }
 }
 
 namespace {
-
-// Reads guest memory that may not be mapped: false where any of it is not.
-bool read_guest(uint64_t addr, void* out, size_t n) {
-  iovec local = {out, n}, remote = {reinterpret_cast<void*>(addr), n};
-  return process_vm_readv(static_cast<pid_t>(syscall(SYS_getpid)), &local, 1, &remote, 1, 0) ==
-         static_cast<ssize_t>(n);
-}
 
 // A C string of the guest's, for the log: up to cap - 1 bytes, as far as it can be read.
 void read_guest_string(uint64_t addr, char* out, size_t cap) {
@@ -1521,7 +1551,7 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
   int naddrs = 0;
   addrs[naddrs++] = pc & 0x0000007FFFFFFFFFull;
   addrs[naddrs++] = lr & 0x0000007FFFFFFFFFull;
-  for (int i = 0; i < 64 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
+  for (int i = 0; i < 64 && (fp & 7) == 0 && vm::range_in_guest(fp, sizeof(uint64_t) * 2); ++i) {
     uint64_t pair[2] = {};
     if (!read_guest(fp, pair, sizeof pair)) break;
     addrs[naddrs++] = pair[1] & 0x0000007FFFFFFFFFull;
@@ -1700,7 +1730,7 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
   const uint64_t pc = uc->uc_mcontext.pc;
   if ((pc & 3) || !vm::range_in_guest(pc, 4)) return false;
   uint32_t insn = 0;
-  memcpy(&insn, reinterpret_cast<void*>(pc), 4);
+  if (!read_guest(pc, &insn, sizeof insn)) return false;
   const bool is_mem = (insn & 0x0a000000u) == 0x08000000u ||
                       (insn & 0x3b000000u) == 0x39000000u ||
                       (insn & 0x3a000000u) == 0x28000000u;
@@ -1717,7 +1747,7 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
   for (uint32_t k = 1; k <= 6; ++k) {
     if (pc < vm::kGuestLo + 4ull * k || !vm::range_in_guest(pc - 4ull * k, 4)) break;
     uint32_t prev = 0;
-    memcpy(&prev, reinterpret_cast<void*>(pc - 4ull * k), 4);
+    if (!read_guest(pc - 4ull * k, &prev, sizeof prev)) break;
     if ((prev & 0x7c000000u) == 0x14000000u || (prev & 0xfe000000u) == 0x54000000u ||
         (prev & 0x7e000000u) == 0x34000000u || (prev & 0x7e000000u) == 0x36000000u ||
         (prev & 0xfe1ffc1fu) == 0xd61f0000u) {
@@ -1749,6 +1779,12 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
 }
 
 extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+  // The interrupted code's errno, which what runs here (on_remote_fault's open and mmap, say)
+  // would otherwise change under it.
+  struct KeepErrno {
+    int e = errno;
+    ~KeepErrno() { errno = e; }
+  } keep_errno;
   auto* uc = static_cast<ucontext_t*>(ctx);
   uint64_t pc = uc->uc_mcontext.pc;
   if (sig == kDumpSignal) {
@@ -2034,13 +2070,11 @@ void install_signal_handlers() {
 int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
   if (dsig < 1 || dsig > 31) return d::EINVAL_;
   if (nsa_addr && (dsig == 9 || dsig == 17)) return d::EINVAL_;
-  if (osa_addr && !vm::range_in_guest(osa_addr, 16)) return d::EFAULT_;
-  if (nsa_addr && !vm::range_in_guest(nsa_addr, 24)) return d::EFAULT_;
 
-  GuestSigAction old_act{};
   GuestSigAction new_act{};
   if (nsa_addr) {
-    const auto* src = reinterpret_cast<const uint8_t*>(nsa_addr);
+    uint8_t src[24];
+    if (!trap::copy_in(src, nsa_addr, sizeof src)) return d::EFAULT_;
     memcpy(&new_act.handler, src + 0, 8);
     memcpy(&new_act.tramp, src + 8, 8);
     memcpy(&new_act.mask, src + 16, 4);
@@ -2048,94 +2082,103 @@ int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
     new_act.mask &= ~kUncatchableDarwinMask;
   }
 
-  {
-    SigActHold h;
-    old_act = g_guest_actions[dsig];
-    if (old_act.handler == 0 && is_deliverable_darwin_sig(dsig)) {
+  auto read_old_act = [dsig]() {
+    GuestSigAction act = g_guest_actions[dsig];
+    if (act.handler == 0 && is_deliverable_darwin_sig(dsig)) {
       int lsig = proc::darwin_signal_to_linux(dsig);
       struct sigaction cur{};
       if (lsig > 0 && sigaction(lsig, nullptr, &cur) == 0 && cur.sa_handler == SIG_IGN)
-        old_act.handler = 1;
+        act.handler = 1;
     }
-    if (nsa_addr) {
-      g_guest_actions[dsig] = new_act;
-      if (is_deliverable_darwin_sig(dsig)) {
-        int lsig = proc::darwin_signal_to_linux(dsig);
-        if (lsig > 0) {
-          struct sigaction sa{};
-          sigemptyset(&sa.sa_mask);
-          // XNU forgets a signal the process ignores as it is sent. The host keeps one a
-          // thread blocks whatever the action is, so where the action stops ignoring the
-          // signal the host is made to forget what it kept, before sigwait or a handler
-          // could take it: an action that ignores, set anew, drops what is pending of the
-          // signal for every thread. (For SIGCHLD that is the default, the host must
-          // never have SIG_IGN for it, see below.)
-          if (sigwait::ignores(dsig, old_act.handler, false) && !sigwait::ignores(dsig, new_act.handler, false)) {
-            sa.sa_handler = dsig == 20 /*SIGCHLD*/ ? SIG_DFL : SIG_IGN;
-            sigaction(lsig, &sa, nullptr);
-            sa = {};
-            sigemptyset(&sa.sa_mask);
-          }
-          if (dsig == 20 /*SIGCHLD*/) {
-            bool autoreap = (new_act.handler == 1) || ((new_act.flags & kDarwinSaNocldwait) != 0);
-            bool caught = (new_act.handler > 1 && new_act.tramp && vm::in_guest(new_act.tramp));
-            g_sigchld_autoreap.store(autoreap, std::memory_order_release);
-            g_sigchld_caught.store(caught, std::memory_order_release);
-            if (autoreap) __atomic_store_n(&g_need_reap_children, 1, __ATOMIC_RELEASE);
-            // Never forward SIG_IGN or SA_NOCLDWAIT on SIGCHLD to Linux: kernel auto-reaping
-            // would bypass ikernel's waitpid cleanup and leak shared Proc table slots.
-            // When SIGCHLD is not caught by the guest (SIG_DFL, SIG_IGN, or SIG_DFL|SA_NOCLDWAIT),
-            // keep Linux SIG_DFL so exiting children never interrupt blocking syscalls (read,
-            // poll, select, pselect, nanosleep, ...) with EINTR; ikernel reaps zombies internally.
-            if (!caught) {
-              sa.sa_handler = SIG_DFL;
-              if (new_act.flags & kDarwinSaNocldstop) sa.sa_flags |= SA_NOCLDSTOP;
-              sigaction(lsig, &sa, nullptr);
-            } else {
-              sa.sa_sigaction = reinterpret_cast<void (*)(int, siginfo_t*, void*)>(idroid_signal_entry);
-              sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-              if (new_act.flags & kDarwinSaNodefer) sa.sa_flags |= SA_NODEFER;
-              if (new_act.flags & kDarwinSaNocldstop) sa.sa_flags |= SA_NOCLDSTOP;
-              apply_darwin_mask_to_sigset(new_act.mask, &sa.sa_mask);
-              sigaction(lsig, &sa, nullptr);
-            }
-          } else if (new_act.handler == 0 || new_act.handler == 1) {
-            sa.sa_handler = (new_act.handler == 1) ? SIG_IGN : SIG_DFL;
-            sigaction(lsig, &sa, nullptr);
-          } else if (new_act.tramp && vm::in_guest(new_act.tramp)) {
-            // Do not set Linux SA_RESTART: caught signals must interrupt blocking host
-            // syscalls so call_leave delivers the guest handler immediately; eligible
-            // syscalls with guest SA_RESTART are rewound in deliver_pending_guest_signal.
-            sa.sa_sigaction = reinterpret_cast<void (*)(int, siginfo_t*, void*)>(idroid_signal_entry);
-            sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-            if (new_act.flags & kDarwinSaNodefer) sa.sa_flags |= SA_NODEFER;
-            apply_darwin_mask_to_sigset(new_act.mask, &sa.sa_mask);
-            sigaction(lsig, &sa, nullptr);
-          }
-        }
-      }
-    }
-  }
+    return act;
+  };
 
   if (osa_addr) {
-    auto* dst = reinterpret_cast<uint8_t*>(osa_addr);
-    memset(dst, 0, 16);
+    GuestSigAction old_act{};
+    {
+      SigActHold h;
+      old_act = read_old_act();
+    }
+    uint8_t dst[16] = {};
     memcpy(dst + 0, &old_act.handler, 8);
     memcpy(dst + 8, &old_act.mask, 4);
     memcpy(dst + 12, &old_act.flags, 4);
+    if (!trap::copy_out(osa_addr, dst, sizeof dst)) return d::EFAULT_;
+  }
+
+  if (nsa_addr) {
+    SigActHold h;
+    GuestSigAction prev_act = read_old_act();
+    g_guest_actions[dsig] = new_act;
+    if (is_deliverable_darwin_sig(dsig)) {
+      int lsig = proc::darwin_signal_to_linux(dsig);
+      if (lsig > 0) {
+        struct sigaction sa{};
+        sigemptyset(&sa.sa_mask);
+        // XNU forgets a signal the process ignores as it is sent. The host keeps one a
+        // thread blocks whatever the action is, so where the action stops ignoring the
+        // signal the host is made to forget what it kept, before sigwait or a handler
+        // could take it: an action that ignores, set anew, drops what is pending of the
+        // signal for every thread. (For SIGCHLD that is the default, the host must
+        // never have SIG_IGN for it, see below.)
+        if (sigwait::ignores(dsig, prev_act.handler, false) && !sigwait::ignores(dsig, new_act.handler, false)) {
+          sa.sa_handler = dsig == 20 /*SIGCHLD*/ ? SIG_DFL : SIG_IGN;
+          sigaction(lsig, &sa, nullptr);
+          sa = {};
+          sigemptyset(&sa.sa_mask);
+        }
+        if (dsig == 20 /*SIGCHLD*/) {
+          bool autoreap = (new_act.handler == 1) || ((new_act.flags & kDarwinSaNocldwait) != 0);
+          bool caught = (new_act.handler > 1 && new_act.tramp && vm::in_guest(new_act.tramp));
+          g_sigchld_autoreap.store(autoreap, std::memory_order_release);
+          g_sigchld_caught.store(caught, std::memory_order_release);
+          if (autoreap) __atomic_store_n(&g_need_reap_children, 1, __ATOMIC_RELEASE);
+          // Never forward SIG_IGN or SA_NOCLDWAIT on SIGCHLD to Linux: kernel auto-reaping
+          // would bypass ikernel's waitpid cleanup and leak shared Proc table slots.
+          // When SIGCHLD is not caught by the guest (SIG_DFL, SIG_IGN, or SIG_DFL|SA_NOCLDWAIT),
+          // keep Linux SIG_DFL so exiting children never interrupt blocking syscalls (read,
+          // poll, select, pselect, nanosleep, ...) with EINTR; ikernel reaps zombies internally.
+          if (!caught) {
+            sa.sa_handler = SIG_DFL;
+            if (new_act.flags & kDarwinSaNocldstop) sa.sa_flags |= SA_NOCLDSTOP;
+            sigaction(lsig, &sa, nullptr);
+          } else {
+            sa.sa_sigaction = reinterpret_cast<void (*)(int, siginfo_t*, void*)>(idroid_signal_entry);
+            sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+            if (new_act.flags & kDarwinSaNodefer) sa.sa_flags |= SA_NODEFER;
+            if (new_act.flags & kDarwinSaNocldstop) sa.sa_flags |= SA_NOCLDSTOP;
+            apply_darwin_mask_to_sigset(new_act.mask, &sa.sa_mask);
+            sigaction(lsig, &sa, nullptr);
+          }
+        } else if (new_act.handler == 0 || new_act.handler == 1) {
+          sa.sa_handler = (new_act.handler == 1) ? SIG_IGN : SIG_DFL;
+          sigaction(lsig, &sa, nullptr);
+        } else if (new_act.tramp && vm::in_guest(new_act.tramp)) {
+          // Do not set Linux SA_RESTART: caught signals must interrupt blocking host
+          // syscalls so call_leave delivers the guest handler immediately; eligible
+          // syscalls with guest SA_RESTART are rewound in deliver_pending_guest_signal.
+          sa.sa_sigaction = reinterpret_cast<void (*)(int, siginfo_t*, void*)>(idroid_signal_entry);
+          sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+          if (new_act.flags & kDarwinSaNodefer) sa.sa_flags |= SA_NODEFER;
+          apply_darwin_mask_to_sigset(new_act.mask, &sa.sa_mask);
+          sigaction(lsig, &sa, nullptr);
+        }
+      }
+    }
   }
   return 0;
 }
 
 int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_addr) {
-  if (oset_addr && !vm::range_in_guest(oset_addr, 4)) return d::EFAULT_;
-  if (set_addr && !vm::range_in_guest(set_addr, 4)) return d::EFAULT_;
-  if (set_addr && how != 1 && how != 2 && how != 3) return d::EINVAL_;
-  uint32_t old = th ? th->guest_sigmask : read_host_sigmask_darwin();
-  if (oset_addr) memcpy(reinterpret_cast<void*>(oset_addr), &old, 4);
+  uint32_t dmask = 0;
   if (set_addr) {
-    uint32_t dmask = 0;
-    memcpy(&dmask, reinterpret_cast<const void*>(set_addr), 4);
+    if (!trap::copy_in(&dmask, set_addr, 4)) return d::EFAULT_;
+    if (how != 1 && how != 2 && how != 3) return d::EINVAL_;
+  }
+  uint32_t old = th ? th->guest_sigmask : read_host_sigmask_darwin();
+  // Match XNU sigprocmask1: ignore a failed copyout of oset without faulting.
+  if (oset_addr) (void)trap::copy_out(oset_addr, &old, 4);
+  if (set_addr) {
     dmask &= ~kUncatchableDarwinMask;
     uint32_t next = old;
     if (how == 1 /*SIG_BLOCK*/) next = old | dmask;
@@ -2288,8 +2331,8 @@ int guest_sigwait(ThreadHost* th, uint64_t set_addr, uint64_t sig_addr) {
 }
 
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
-  if (oss_addr && !vm::range_in_guest(oss_addr, sizeof(DarwinSigAltStack))) return d::EFAULT_;
-  if (nss_addr && !vm::range_in_guest(nss_addr, sizeof(DarwinSigAltStack))) return d::EFAULT_;
+  DarwinSigAltStack nss{};
+  if (nss_addr && !trap::copy_in(&nss, nss_addr, sizeof nss)) return d::EFAULT_;
   if (oss_addr) {
     DarwinSigAltStack oss{};
     if (th) {
@@ -2299,12 +2342,10 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
     } else {
       oss.ss_flags = kDarwinSsDisable;
     }
-    memcpy(reinterpret_cast<void*>(oss_addr), &oss, sizeof oss);
+    if (!trap::copy_out(oss_addr, &oss, sizeof oss)) return d::EFAULT_;
   }
   if (nss_addr && th) {
     if (th->on_altstack) return d::EPERM_;
-    DarwinSigAltStack nss{};
-    memcpy(&nss, reinterpret_cast<const void*>(nss_addr), sizeof nss);
     if (nss.ss_flags & ~kDarwinSsDisable) return d::EINVAL_;
     if (nss.ss_flags & kDarwinSsDisable) {
       th->altstack_sp = 0;
@@ -2330,18 +2371,16 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
     }
     return false;
   }
-  if (!vm::range_in_guest(uctx_addr, sizeof(DarwinUContext64))) {
-    *err_out = d::EFAULT_;
-    return false;
-  }
   DarwinUContext64 duc{};
-  memcpy(&duc, reinterpret_cast<const void*>(uctx_addr), sizeof duc);
-  if (!vm::range_in_guest(duc.uc_mcontext, sizeof(DarwinMContext64))) {
+  if (!trap::copy_in(&duc, uctx_addr, sizeof duc)) {
     *err_out = d::EFAULT_;
     return false;
   }
   DarwinMContext64 dmc{};
-  memcpy(&dmc, reinterpret_cast<const void*>(duc.uc_mcontext), sizeof dmc);
+  if (!trap::copy_in(&dmc, duc.uc_mcontext, sizeof dmc)) {
+    *err_out = d::EFAULT_;
+    return false;
+  }
   if (!vm::in_guest(dmc.ss.pc)) {
     *err_out = d::EINVAL_;
     return false;
