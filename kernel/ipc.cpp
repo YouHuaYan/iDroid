@@ -1650,29 +1650,6 @@ uint64_t copyin_msg(const uint8_t* buf, uint32_t size, uint32_t bits, uint32_t l
     return MACH_SEND_INVALID_RIGHT;
   }
   if (local && m->reply_right == R_NONE) m->reply_right = result_type(local_disp);
-  uint32_t voucher_disp = (bits >> 16) & 0x1F;
-  if (voucher) {
-    if (voucher == kDead) {
-      destroy_msg(m);
-      return MACH_SEND_INVALID_VOUCHER;
-    }
-    Entry* ve = entry(voucher);
-    if (!ve) {
-      destroy_msg(m);
-      return MACH_SEND_INVALID_RIGHT;
-    }
-    if (ve->dead_urefs || ve->port == kDead ||
-        g->ports[ve->port].kind != Kind::kKobj || g->ports[ve->port].kobj != mig::Kobj::kVoucher) {
-      destroy_msg(m);
-      return MACH_SEND_INVALID_VOUCHER;
-    }
-    if ((voucher_disp != 17 && voucher_disp != 19) ||
-        !copyin(voucher, voucher_disp, &m->voucher_port, &m->voucher_right)) {
-      destroy_msg(m);
-      return MACH_SEND_INVALID_RIGHT;
-    }
-    if (m->voucher_right == R_NONE) m->voucher_right = result_type(voucher_disp);
-  }
   const uint8_t* p = buf + 24;
   const uint8_t* end = buf + size;
   if (bits & 0x80000000u) {
