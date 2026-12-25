@@ -618,14 +618,18 @@ int guest_env(const char* gpath, const char** out, int cap, std::string& dyld_en
     out[n++] = bluetooth::kTransport;
   const std::string conf_libs = match_guest_inject_dylibs(gpath);
   if (!conf_libs.empty()) dyld_libs = merge_dyld_insert(dyld_libs, conf_libs);
-  // Only SpringBoard draws the shared status bar. Keep the stock selection
-  // for islands and 3x screens, and respect explicit developer overrides.
-  if (dyld_libs.empty() && identity::phone() && identity::display_scale() == 2 &&
-      !strcmp(gpath, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") &&
-      !iokit::has_dynamic_island()) {
+  // Only SpringBoard draws the shared status bar and the Home Screen. The library keeps the
+  // stock choice where there is one, and is told where the panel has its camera hole. Respect
+  // developer overrides.
+  if (dyld_libs.empty() && identity::phone() &&
+      !strcmp(gpath, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) {
     char host[path::kMax];
-    if (path::resolve("/usr/libexec/idroid-status-bar.dylib", true, host) == 0 && access(host, R_OK) == 0)
+    if (path::resolve("/usr/libexec/idroid-status-bar.dylib", true, host) == 0 && access(host, R_OK) == 0) {
       dyld_libs = "/usr/libexec/idroid-status-bar.dylib";
+      static const char* hole = getenv("IDROID_CAMERA_HOLE");
+      static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
+      if (hole && n < cap) out[n++] = variable.c_str();
+    }
   }
   // Only the system Camera needs CameraUI's dual-wide zoom conversion adjusted.
   if (dyld_libs.empty() && identity::phone() && std::string_view(gpath).ends_with("/Camera.app/Camera")) {
@@ -1580,7 +1584,15 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
   ThreadHost* th = current_thread();
   if (!th) th = thread_prepare();
   th->host_tid = static_cast<int32_t>(gettid());
-  if (th->thread_port && ipc::kobject_of(th->thread_port) == mig::Kobj::kThread) {
+  const uint64_t old_key = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
+  const bool old_name_matches =
+      th->thread_port &&
+      (old_key ? ipc::kobject_key(th->thread_port, mig::Kobj::kThread) == old_key
+               : ipc::kobject_of(th->thread_port) == mig::Kobj::kThread);
+  if (old_key) {
+    ipc::kobject_destroy_key(old_key);
+    if (old_name_matches) ipc::port_deallocate(th->thread_port);
+  } else if (old_name_matches) {
     ipc::kobject_destroy(th->thread_port);
     ipc::port_deallocate(th->thread_port);
   }

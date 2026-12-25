@@ -17,6 +17,7 @@ sh tests/host/triagelogtest.sh
 PREBUILT_TESTS="
   bluetoothaudiotest
   bluetoothtest
+  bsdlocktest
   bsdproctest
   credtest
   darwintest
@@ -28,11 +29,13 @@ PREBUILT_TESTS="
   isacompattest
   keventdeletetest
   keventservicetest
+  keygrabtest
   locktest
   objectlisttest
   pathtest
   proclifecycle
   procsignaltest
+  procstatparsetest
   rcpc2test
   scalertest
   scalertransfertest
@@ -63,6 +66,7 @@ HOST_TESTS="
   netiftest
   stattest
   bsdproctest
+  procstatparsetest
   xattrtest
   pkgspawntest
   bundletest
@@ -115,6 +119,7 @@ HOST_TESTS="
   surfaceexittest
   avcseektest
   avctest
+  bsdlocktest
   carplaytouchtest
   videosurfacetest
   plainformtest
@@ -143,6 +148,7 @@ HOST_TESTS="
   displayeventstest
   displaygeometrytest
   displayreleasetest
+  keygrabtest
   scalertransfertest
   clipboardrestoretest
   coalitionpolicytest
@@ -232,6 +238,7 @@ if [ -x "$CXX" ]; then
     spawn "$CXX" $KFLAGS -static -Wl,--gc-sections "$@" -o "build/host/$out"
   }
   link_test locktest       tests/host/locktest.cpp "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/bsd_lock.o" "$OBJ/proc.o" "$OBJ/darwin.o"
+  link_test bsdlocktest    tests/host/bsdlocktest.cpp "$OBJ/bsd_lock.o" "$OBJ/darwin.o"
   link_test proclifecycle  -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/proclifecycle.cpp "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_sem.o"
   link_test procsignaltest -Wl,--wrap=kill tests/host/procsignaltest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o"
   link_test lockreusetest  tests/host/lockreusetest.cpp "$OBJ/counter.o"
@@ -240,6 +247,7 @@ if [ -x "$CXX" ]; then
   link_test semtest        tests/host/semtest.cpp "$OBJ/sem.o" "$OBJ/shm.o"
   link_test sysvsemtest    tests/host/sysvsemtest.cpp "$OBJ/sysv_sem.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test bsdproctest    tests/host/bsdproctest.cpp "$OBJ/bsd_proc.o"
+  link_test procstatparsetest tests/host/procstatparsetest.cpp
   link_test pathtest       tests/host/pathtest.cpp "$OBJ/path.o" "$OBJ/darwin.o"
   link_test credtest       tests/host/credtest.cpp "$OBJ/cred.o"
   link_test darwintest     tests/host/darwintest.cpp "$OBJ/darwin.o"
@@ -339,6 +347,8 @@ if [ -x "$CXX" ]; then
   spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
     -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=pthread_create \
     tests/host/displayreleasetest.c -o build/host/displayreleasetest
+  spawn "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
+    tests/host/keygrabtest.c -o build/host/keygrabtest
   link_test scalertransfertest tests/host/scalertransfertest.cpp "$OBJ/scaler.o"
   link_test clipboardrestoretest tests/host/clipboardrestoretest.cpp
   link_test coalitionpolicytest tests/host/coalitionpolicytest.cpp "$OBJ/proc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
@@ -767,6 +777,15 @@ if [ "$TARGET" = local ] && [ ! -x build/host/stacklayouttest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/host/stacklayouttest.cpp -o build/host/stacklayouttest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/procstatparsetest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/procstatparsetest.cpp -o build/host/procstatparsetest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/bsdlocktest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/bsdlocktest.cpp kernel/bsd_lock.cpp kernel/darwin.cpp -o build/host/bsdlocktest
 fi
 # Exercise the native Linux workqueue and its guest upcall, with no firmware.
 build_workqtest() {
