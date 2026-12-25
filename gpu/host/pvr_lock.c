@@ -34,6 +34,10 @@ static PFN_vkDestroyCommandPool g_pvr_DestroyCommandPool;
 static PFN_vkCmdBeginRendering g_pvr_CmdBeginRendering;
 static PFN_vkCmdEndRendering g_pvr_CmdEndRendering;
 static PFN_vkCmdExecuteCommands g_pvr_CmdExecuteCommands;
+static PFN_vkQueueSubmit g_pvr_QueueSubmit;
+static PFN_vkQueueSubmit2 g_pvr_QueueSubmit2;
+static PFN_vkDestroyImage g_pvr_DestroyImage;
+static PFN_vkDestroyImageView g_pvr_DestroyImageView;
 
 static void init_system_vulkan(void) {
     void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
@@ -110,6 +114,36 @@ static void VKAPI_CALL pvr_CmdExecuteCommands(VkCommandBuffer cb, uint32_t n,
     pthread_mutex_unlock(&g_pvr_cb_lock);
 }
 
+static VkResult VKAPI_CALL pvr_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo* submits,
+                                           VkFence fence) {
+    pthread_mutex_lock(&g_pvr_cb_lock);
+    VkResult r = g_pvr_QueueSubmit(q, n, submits, fence);
+    pthread_mutex_unlock(&g_pvr_cb_lock);
+    return r;
+}
+
+static VkResult VKAPI_CALL pvr_QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* submits,
+                                            VkFence fence) {
+    pthread_mutex_lock(&g_pvr_cb_lock);
+    VkResult r = g_pvr_QueueSubmit2(q, n, submits, fence);
+    pthread_mutex_unlock(&g_pvr_cb_lock);
+    return r;
+}
+
+static void VKAPI_CALL pvr_DestroyImage(VkDevice dev, VkImage img,
+                                        const VkAllocationCallbacks* alloc) {
+    pthread_mutex_lock(&g_pvr_cb_lock);
+    g_pvr_DestroyImage(dev, img, alloc);
+    pthread_mutex_unlock(&g_pvr_cb_lock);
+}
+
+static void VKAPI_CALL pvr_DestroyImageView(VkDevice dev, VkImageView view,
+                                            const VkAllocationCallbacks* alloc) {
+    pthread_mutex_lock(&g_pvr_cb_lock);
+    g_pvr_DestroyImageView(dev, view, alloc);
+    pthread_mutex_unlock(&g_pvr_cb_lock);
+}
+
 static PFN_vkVoidFunction VKAPI_CALL shim_GetDeviceProcAddr(VkDevice dev, const char* name) {
     if (!g_real_gdpa) return NULL;
     if (g_pvr_enabled && dev == g_pvr_dev && name) {
@@ -133,6 +167,15 @@ static PFN_vkVoidFunction VKAPI_CALL shim_GetDeviceProcAddr(VkDevice dev, const 
             return (PFN_vkVoidFunction)pvr_CmdEndRendering;
         if (!strcmp(name, "vkCmdExecuteCommands") && g_pvr_CmdExecuteCommands)
             return (PFN_vkVoidFunction)pvr_CmdExecuteCommands;
+        if (!strcmp(name, "vkQueueSubmit") && g_pvr_QueueSubmit)
+            return (PFN_vkVoidFunction)pvr_QueueSubmit;
+        if ((!strcmp(name, "vkQueueSubmit2") || !strcmp(name, "vkQueueSubmit2KHR")) &&
+            g_pvr_QueueSubmit2)
+            return (PFN_vkVoidFunction)pvr_QueueSubmit2;
+        if (!strcmp(name, "vkDestroyImage") && g_pvr_DestroyImage)
+            return (PFN_vkVoidFunction)pvr_DestroyImage;
+        if (!strcmp(name, "vkDestroyImageView") && g_pvr_DestroyImageView)
+            return (PFN_vkVoidFunction)pvr_DestroyImageView;
     }
     return g_real_gdpa(dev, name);
 }
@@ -167,10 +210,16 @@ static VkResult VKAPI_CALL shim_CreateDevice(VkPhysicalDevice pd, const VkDevice
             g_pvr_CmdEndRendering = (PFN_vkCmdEndRendering)g_real_gdpa(*out, "vkCmdEndRenderingKHR");
         g_pvr_CmdExecuteCommands =
             (PFN_vkCmdExecuteCommands)g_real_gdpa(*out, "vkCmdExecuteCommands");
+        g_pvr_QueueSubmit = (PFN_vkQueueSubmit)g_real_gdpa(*out, "vkQueueSubmit");
+        g_pvr_QueueSubmit2 = (PFN_vkQueueSubmit2)g_real_gdpa(*out, "vkQueueSubmit2");
+        if (!g_pvr_QueueSubmit2)
+            g_pvr_QueueSubmit2 = (PFN_vkQueueSubmit2)g_real_gdpa(*out, "vkQueueSubmit2KHR");
+        g_pvr_DestroyImage = (PFN_vkDestroyImage)g_real_gdpa(*out, "vkDestroyImage");
+        g_pvr_DestroyImageView = (PFN_vkDestroyImageView)g_real_gdpa(*out, "vkDestroyImageView");
         g_pvr_enabled = 1;
         pthread_mutex_unlock(&g_pvr_cb_lock);
         fprintf(stderr,
-                "pvr-lock: active for %s driver 0x%x (#3347)\n",
+                "pvr-lock: active (cb+dr+submit+destroy) for %s driver 0x%x (#3347)\n",
                 props.deviceName, props.driverVersion);
     }
     return r;
