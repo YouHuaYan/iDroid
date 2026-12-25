@@ -292,6 +292,14 @@ build_host() {
         -L "$DIST/lib" -lreims_vgpu -lmediandk -lnativewindow -landroid -static-libstdc++ \
         -Wl,-rpath,'$ORIGIN/../lib:$ORIGIN'
     echo "built $H/bin/gpu-host"
+    # Lightweight, constructor-free PowerVR lock shim (no libadrenotools / linkernsbypass).
+    mkdir -p "$GPU_OUT/driver"
+    "$CC_aarch64_linux_android" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
+        "$REPO/gpu/host/pvr_lock.c" \
+        -Wl,-soname,libvulkan.so.1 -Wl,--version-script,"$REPO/gpu/host/vulkan_shim.map" \
+        -ldl -llog -o "$GPU_OUT/driver/libidroid_pvr_lock.so"
+    "$NDK_BIN/llvm-strip" "$GPU_OUT/driver/libidroid_pvr_lock.so"
+    echo "built $GPU_OUT/driver/libidroid_pvr_lock.so"
 }
 
 build_record() {

@@ -239,7 +239,6 @@ typedef struct Physical {
     int int64;                 // shaderInt64 reported for the driver, which does not report it
     int strip_dyn_index_caps;  // strip OpCapability *ArrayDynamicIndexing (28..31) in SPIR-V
     int np_interp_offset;      // lower InterpolateAtOffset of NoPerspective inputs in SPIR-V
-    int powervr_cb_lock;       // serialize cb/dynamic-rendering calls for PowerVR race (#3347)
     // The device extensions the driver lists.
     VkExtensionProperties* exts;
     uint32_t next;
@@ -2277,11 +2276,6 @@ static Physical* learn_physical(Instance* in, VkPhysicalDevice pd) {
             "lowering active for %s driver 0x%x",
             props.deviceName, props.driverVersion);
     }
-    if (!p->adapted && props.vendorID == 0x1010 /* Imagination / PowerVR */) {
-        p->powervr_cb_lock = 1;
-        say("PowerVR command-buffer / dynamic-rendering lock active for %s driver 0x%x (#3347)",
-            props.deviceName, props.driverVersion);
-    }
     if (p->adapted)
         say("%s: Vulkan %u.%u.%u, shown as 1.3", props.deviceName, VK_API_VERSION_MAJOR(p->api),
             VK_API_VERSION_MINOR(p->api), VK_API_VERSION_PATCH(p->api));
@@ -2757,120 +2751,12 @@ static PFN_vkVoidFunction driver_fn(Device* d, const char* name) {
     return NULL;
 }
 
-// ---- PowerVR dynamic-rendering refcount race workaround (#3347) ----
-// On PowerVR (Tensor G5), recycling a command buffer can drop a cached dynamic
-// rendering state's refcount to 0 before taking the cache lock while another
-// thread takes a ref in vkCmdBeginRendering, leading to RemoveDynamicRenderState
-// freeing a live state and crashing in RGXKickTA under vkQueueSubmit.
-static pthread_mutex_t g_pvr_cb_lock = PTHREAD_MUTEX_INITIALIZER;
-static PFN_vkBeginCommandBuffer g_pvr_BeginCommandBuffer;
-static PFN_vkEndCommandBuffer g_pvr_EndCommandBuffer;
-static PFN_vkResetCommandBuffer g_pvr_ResetCommandBuffer;
-static PFN_vkFreeCommandBuffers g_pvr_FreeCommandBuffers;
-static PFN_vkResetCommandPool g_pvr_ResetCommandPool;
-static PFN_vkDestroyCommandPool g_pvr_DestroyCommandPool;
-static PFN_vkCmdBeginRendering g_pvr_CmdBeginRendering;
-static PFN_vkCmdEndRendering g_pvr_CmdEndRendering;
-static PFN_vkCmdExecuteCommands g_pvr_CmdExecuteCommands;
-
-static VkResult VKAPI_CALL pvr_BeginCommandBuffer(VkCommandBuffer cb,
-                                                  const VkCommandBufferBeginInfo* info) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    VkResult r = g_pvr_BeginCommandBuffer(cb, info);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-    return r;
-}
-
-static VkResult VKAPI_CALL pvr_EndCommandBuffer(VkCommandBuffer cb) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    VkResult r = g_pvr_EndCommandBuffer(cb);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-    return r;
-}
-
-static VkResult VKAPI_CALL pvr_ResetCommandBuffer(VkCommandBuffer cb,
-                                                  VkCommandBufferResetFlags flags) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    VkResult r = g_pvr_ResetCommandBuffer(cb, flags);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-    return r;
-}
-
-static void VKAPI_CALL pvr_FreeCommandBuffers(VkDevice dev, VkCommandPool pool, uint32_t n,
-                                              const VkCommandBuffer* cbs) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    g_pvr_FreeCommandBuffers(dev, pool, n, cbs);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-}
-
-static VkResult VKAPI_CALL pvr_ResetCommandPool(VkDevice dev, VkCommandPool pool,
-                                                VkCommandPoolResetFlags flags) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    VkResult r = g_pvr_ResetCommandPool(dev, pool, flags);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-    return r;
-}
-
-static void VKAPI_CALL pvr_DestroyCommandPool(VkDevice dev, VkCommandPool pool,
-                                              const VkAllocationCallbacks* alloc) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    g_pvr_DestroyCommandPool(dev, pool, alloc);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-}
-
-static void VKAPI_CALL pvr_CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo* ri) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    g_pvr_CmdBeginRendering(cb, ri);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-}
-
-static void VKAPI_CALL pvr_CmdEndRendering(VkCommandBuffer cb) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    g_pvr_CmdEndRendering(cb);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-}
-
-static void VKAPI_CALL pvr_CmdExecuteCommands(VkCommandBuffer cb, uint32_t n,
-                                              const VkCommandBuffer* cbs) {
-    pthread_mutex_lock(&g_pvr_cb_lock);
-    g_pvr_CmdExecuteCommands(cb, n, cbs);
-    pthread_mutex_unlock(&g_pvr_cb_lock);
-}
-
-static PFN_vkVoidFunction pvr_device_proc(const char* name) {
-    if (!strcmp(name, "vkBeginCommandBuffer") && g_pvr_BeginCommandBuffer)
-        return (PFN_vkVoidFunction)pvr_BeginCommandBuffer;
-    if (!strcmp(name, "vkEndCommandBuffer") && g_pvr_EndCommandBuffer)
-        return (PFN_vkVoidFunction)pvr_EndCommandBuffer;
-    if (!strcmp(name, "vkResetCommandBuffer") && g_pvr_ResetCommandBuffer)
-        return (PFN_vkVoidFunction)pvr_ResetCommandBuffer;
-    if (!strcmp(name, "vkFreeCommandBuffers") && g_pvr_FreeCommandBuffers)
-        return (PFN_vkVoidFunction)pvr_FreeCommandBuffers;
-    if (!strcmp(name, "vkResetCommandPool") && g_pvr_ResetCommandPool)
-        return (PFN_vkVoidFunction)pvr_ResetCommandPool;
-    if (!strcmp(name, "vkDestroyCommandPool") && g_pvr_DestroyCommandPool)
-        return (PFN_vkVoidFunction)pvr_DestroyCommandPool;
-    if ((!strcmp(name, "vkCmdBeginRendering") || !strcmp(name, "vkCmdBeginRenderingKHR")) &&
-        g_pvr_CmdBeginRendering)
-        return (PFN_vkVoidFunction)pvr_CmdBeginRendering;
-    if ((!strcmp(name, "vkCmdEndRendering") || !strcmp(name, "vkCmdEndRenderingKHR")) &&
-        g_pvr_CmdEndRendering)
-        return (PFN_vkVoidFunction)pvr_CmdEndRendering;
-    if (!strcmp(name, "vkCmdExecuteCommands") && g_pvr_CmdExecuteCommands)
-        return (PFN_vkVoidFunction)pvr_CmdExecuteCommands;
-    return NULL;
-}
-
 static PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice dev, const char* name) {
     Device* d = device_of(dev);
     if (!d) return NULL;
     if (d->physical->adapted)
         for (size_t i = 0; i < sizeof device_entries / sizeof *device_entries; i++)
             if (!strcmp(name, device_entries[i].name)) return device_entries[i].fn;
-    if (!d->physical->adapted && d->physical->powervr_cb_lock) {
-        PFN_vkVoidFunction pvr = pvr_device_proc(name);
-        if (pvr) return pvr;
-    }
     if (!d->physical->adapted && (d->physical->strip_dyn_index_caps || d->physical->np_interp_offset) &&
         !strcmp(name, "vkCreateShaderModule"))
         return (PFN_vkVoidFunction)CreateShaderModule;
@@ -2920,21 +2806,6 @@ static VkResult VKAPI_CALL CreateDevice(VkPhysicalDevice pd, const VkDeviceCreat
             d->physical = p;
             d->gdpa = (PFN_vkGetDeviceProcAddr)in->gipa(in->handle, "vkGetDeviceProcAddr");
             d->CreateShaderModule = (PFN_vkCreateShaderModule)d->gdpa(*out, "vkCreateShaderModule");
-            if (p->powervr_cb_lock) {
-                g_pvr_BeginCommandBuffer = (PFN_vkBeginCommandBuffer)d->gdpa(*out, "vkBeginCommandBuffer");
-                g_pvr_EndCommandBuffer = (PFN_vkEndCommandBuffer)d->gdpa(*out, "vkEndCommandBuffer");
-                g_pvr_ResetCommandBuffer = (PFN_vkResetCommandBuffer)d->gdpa(*out, "vkResetCommandBuffer");
-                g_pvr_FreeCommandBuffers = (PFN_vkFreeCommandBuffers)d->gdpa(*out, "vkFreeCommandBuffers");
-                g_pvr_ResetCommandPool = (PFN_vkResetCommandPool)d->gdpa(*out, "vkResetCommandPool");
-                g_pvr_DestroyCommandPool = (PFN_vkDestroyCommandPool)d->gdpa(*out, "vkDestroyCommandPool");
-                g_pvr_CmdBeginRendering = (PFN_vkCmdBeginRendering)d->gdpa(*out, "vkCmdBeginRendering");
-                if (!g_pvr_CmdBeginRendering)
-                    g_pvr_CmdBeginRendering = (PFN_vkCmdBeginRendering)d->gdpa(*out, "vkCmdBeginRenderingKHR");
-                g_pvr_CmdEndRendering = (PFN_vkCmdEndRendering)d->gdpa(*out, "vkCmdEndRendering");
-                if (!g_pvr_CmdEndRendering)
-                    g_pvr_CmdEndRendering = (PFN_vkCmdEndRendering)d->gdpa(*out, "vkCmdEndRenderingKHR");
-                g_pvr_CmdExecuteCommands = (PFN_vkCmdExecuteCommands)d->gdpa(*out, "vkCmdExecuteCommands");
-            }
             map_put(&devices, H(*out), d);
         }
         return r;
