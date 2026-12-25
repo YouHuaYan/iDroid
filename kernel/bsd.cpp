@@ -280,7 +280,10 @@ Sys send_video_surface(int fd, uint64_t arg) {
   if (!iosurface::ram_pixels(frame.id, frame.y, bytes, &at) ||
       !gpu::surface_ram(&ram, &capacity) || at > capacity || bytes > capacity - at || at > INT32_MAX)
     return Sys::fail(d::EINVAL_);
+  // The app writes the pages itself, and does not stop where this process is killed.
+  if (!iosurface::keep(frame.id)) return Sys::fail(d::EINVAL_);
   auto result = avc::write_surface(fd, ram, static_cast<uint32_t>(at), static_cast<uint32_t>(frame.uv - frame.y));
+  iosurface::let_go(frame.id);
   if (result == avc::Transfer::Fallback) return Sys::fail(d::EIO_);
   return Sys::ok(result == avc::Transfer::Complete ? 0 : 1);
 }
@@ -995,11 +998,12 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
       return Sys::fail(d::EACCES_);
     return host(bluetooth::open_endpoint(commands, lflags));
   }
-  // airplayd's display encoder has its own encoder-only device. Select mode 8
-  // before returning the socket. Camera capture nodes remain camera-only.
+  // airplayd's display encoder has its own encoder-only device. Select mode 11
+  // (low-latency real-time CarPlay/AirPlay AVC: BT.709, CBR, 30 fps operating rate,
+  // dynamic PTS) before returning the socket. Camera capture nodes remain camera-only.
   if (!strcmp(host_path, "/dev/idroid-carplay-encoder")) {
     if (!carplay_encoder_allowed() || (lflags & O_ACCMODE) != O_RDWR) return Sys::fail(d::EACCES_);
-    return open_bridge(lflags, "camera.sock", 8);
+    return open_bridge(lflags, "camera.sock", 11);
   }
   if (!strcmp(host_path, "/dev/idroid-camera-encoder")) return open_camera(lflags, 8);
   if (!strcmp(host_path, "/dev/idroid-screen-encoder")) return open_screen_encoder(lflags);
@@ -3075,11 +3079,23 @@ static int sendfile_push(SendFile& f, iovec* iov, int count) {
   }
 }
 
+// Copy and validate a guest iovec array into host storage before passing it to host I/O.
+// Returns 0 on success, or a Darwin errno (EINVAL_ / EFAULT_).
+static int copy_guest_iovecs(uint64_t addr, int count, iovec* out, int max_count) {
+  if (count <= 0 || count > max_count) return d::EINVAL_;
+  if (!copy_in(out, addr, static_cast<size_t>(count) * sizeof(iovec))) return d::EFAULT_;
+  for (int i = 0; i < count; ++i) {
+    uint64_t base = reinterpret_cast<uint64_t>(out[i].iov_base);
+    if (out[i].iov_len && !vm::range_in_guest(base, out[i].iov_len)) return d::EFAULT_;
+  }
+  return 0;
+}
+
 // sendfile(2)'s headers or trailers. As XNU's writev, no vectors is an error.
 static int sendfile_vectors(SendFile& f, uint64_t addr, int count) {
   if (count <= 0 || count > 1024) return d::EINVAL_;
   std::vector<iovec> iov(count);
-  if (!copy_in(iov.data(), addr, iov.size() * sizeof(iovec))) return d::EFAULT_;
+  if (int e = copy_guest_iovecs(addr, count, iov.data(), 1024)) return e;
   return sendfile_push(f, iov.data(), count);
 }
 
@@ -3179,18 +3195,6 @@ static bool takes_fd(int n) {
       return true;
     default: return false;
   }
-}
-
-// Copy and validate a guest iovec array into host storage before passing it to host I/O.
-// Returns 0 on success, or a Darwin errno (EINVAL_ / EFAULT_).
-static int copy_guest_iovecs(uint64_t addr, int count, iovec* out, int max_count) {
-  if (count <= 0 || count > max_count) return d::EINVAL_;
-  if (!copy_in(out, addr, static_cast<size_t>(count) * sizeof(iovec))) return d::EFAULT_;
-  for (int i = 0; i < count; ++i) {
-    uint64_t base = reinterpret_cast<uint64_t>(out[i].iov_base);
-    if (out[i].iov_len && !vm::range_in_guest(base, out[i].iov_len)) return d::EFAULT_;
-  }
-  return 0;
 }
 
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
@@ -4245,6 +4249,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (cpath[0] && cpath[0] != '/') return Sys::fail(d::EINVAL_);
         if (!proc::set_container(static_cast<int32_t>(args[0]), cpath)) return Sys::fail(d::ESRCH_);
         return Sys::ok();
+      }
+      // With a yes, a program takes its temporary directory inside its container. The argument's
+      // shape is only known from an iOS guest, so the other systems keep the answer below.
+      if (strcmp(policy, "Sandbox") == 0 && call == 0x43 && identity::ios()) {
+        const int e = sandbox::container_expected(a[2]);
+        return e ? Sys::fail(e) : Sys::ok();
       }
       if (strcmp(policy, "Sandbox") == 0 && (call == 0 || call == 1 || call == 0x1e)) {
         // sandbox_apply_bytecode, sandbox_init_with_parameters, sandbox_init_from_pid: the
