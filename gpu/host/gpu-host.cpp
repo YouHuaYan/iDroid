@@ -4331,6 +4331,12 @@ static bool extension_filter_requested() {
   return feedback && *feedback && strcmp(feedback, "0") != 0;
 }
 
+// True on PowerVR devices where vulkan_adapt.c serializes command-buffer and
+// dynamic-rendering calls to avoid the RemoveDynamicRenderState refcount race (#3347).
+static bool powervr_driver_present() {
+  return access("/vendor/lib64/hw/vulkan.powervr.so", R_OK) == 0;
+}
+
 // Parses a positive wait in milliseconds; false on a malformed or out-of-range value.
 static bool parse_wait_ms(const char* text, int* out) {
   if (!text || !*text) return false;
@@ -4440,7 +4446,9 @@ int main(int argc, char** argv) {
         ? kPresentDrawnPanVkMs : kPresentDrawnMs;
   }
   const char* path = argv[arg];
-  if ((driver || adapt || extension_filter_requested()) && !use_driver(driver, adapt)) return 1;
+  if ((driver || adapt || extension_filter_requested() || powervr_driver_present()) &&
+      !use_driver(driver, adapt))
+    return 1;
   signal(SIGPIPE, SIG_IGN);
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
