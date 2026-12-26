@@ -249,6 +249,7 @@ for daemon in \
   build/camera/idroid-camera-zoom.dylib \
   build/guest-installer/idroid-map-snapshot.dylib \
   build/guest-installer/idroid-sensors.dylib \
+  build/guest-installer/idroid-airdrop.dylib \
   build/guest-installer/idroid-status-bar.dylib \
   build/guest-dns/idroid-dns \
   build/guest-location/idroid-location \

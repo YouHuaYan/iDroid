@@ -60,7 +60,11 @@ final class GuestFiles {
         if (device.tvos()) {
             // Interrupted boots can otherwise send PreBoard into hardware recovery.
             new File(root, "private/var/mobile/Library/Caches/com.apple.PreBoard/BootCount").delete();
-            if (device == Device.TV) tvAudio(c, root);
+            tvDaemon(c, root, "idroid-dns");
+            if (device == Device.TV) {
+                tvAudio(c, root);
+                tvDaemon(c, root, "idroid-installd");
+            }
         }
         if (!device.ios()) {  // the daemons and the driver are built for iOS
             // The watch also starts with a UTC Data volume, even alongside a local-time phone.
@@ -633,6 +637,44 @@ final class GuestFiles {
             else if (p.exitValue() != 0) Log.w(TAG, "fwprep tv-binary iDroidAudio failed");
         } catch (IOException e) {
             Log.w(TAG, "cannot install tvOS audio driver", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Stages a bundled iOS daemon for tvOS by retargeting it via `fwprep tv-binary`
+     * (preserving its ad-hoc signature and entitlements).
+     */
+    private static void tvDaemon(Context c, File root, String name) {
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        if (!fwprep.exists()) return;
+        File stage = new File(root.getParentFile(), name + ".ios");
+        File target = new File(root, "usr/libexec/" + name);
+        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
+            ZipEntry entry = apk.getEntry("assets/daemons/" + name);
+            if (entry == null) return;
+            byte[] src;
+            try (InputStream in = apk.getInputStream(entry)) {
+                src = readAll(in);
+            }
+            if (!stage.isFile() || stage.length() != src.length || !Arrays.equals(readAll(stage), src)) {
+                File tmp = new File(stage.getPath() + ".new");
+                try (OutputStream out = new FileOutputStream(tmp)) {
+                    out.write(src);
+                }
+                if (!tmp.renameTo(stage)) throw new IOException("cannot stage " + stage);
+            }
+            // Always run tv-binary so a previously interrupted or failed upgrade is retried;
+            // fwprep's replaceFile leaves an already-current target untouched.
+            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "tv-binary", stage.getPath(), target.getPath()))
+                    .redirectErrorStream(true)
+                    .redirectOutput(new File(root.getParentFile(), "fwprep-tv-" + name + ".log"))
+                    .start();
+            if (!BootWait.exited(p, 30)) p.destroy();
+            else if (p.exitValue() != 0) Log.w(TAG, "fwprep tv-binary " + name + " failed");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot install tvOS " + name, e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

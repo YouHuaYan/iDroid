@@ -5,6 +5,7 @@
     <string name="status_first_boot">पहली बार iOS शुरू हो रहा है</string>
     <string name="status_first_boot_detail">इसमें लगभग एक मिनट लगता है। बाद की शुरुआत तेज़ होती हैं।</string>
     <string name="status_failed">iOS शुरू नहीं हुआ</string>
+    <string name="status_stopped">iOS बंद हो गया</string>
     <string name="status_failed_detail">इसका लॉग files/ikernel.log है</string>
     <string name="status_failed_phantom">संभवतः Android की 32 चाइल्ड-प्रोसेस सीमा द्वारा रोका गया। इसे डेवलपर विकल्पों या ADB से हटाएं।</string>
 
@@ -174,7 +175,7 @@
     <string name="share_failed">iDroid Assistant लोड नहीं किया जा सका</string>
     <string name="ipa_no_picker">कोई फ़ाइल पिकर उपलब्ध नहीं है।</string>
     <string name="ipa_invalid_selection">चयन पढ़ा नहीं जा सका। एक स्थानीय IPA फ़ाइल चुनें।</string>
-    <string name="ipa_target">iOS में इंस्टॉल करें</string>
+    <string name="ipa_target">iDroid से IPA इंस्टॉल करें</string>
     <string name="ipa_not_ipa">एक IPA या TIPA फ़ाइल चुनें: %1$s</string>
     <string name="ipa_not_zip">%1$s एक IPA फ़ाइल नहीं है (ZIP संग्रह नहीं है)।</string>
     <string name="ipa_no_payload">%1$s में कोई ऐप नहीं है (कोई Payload फ़ोल्डर नहीं)।</string>

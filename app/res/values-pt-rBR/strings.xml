@@ -5,6 +5,7 @@
     <string name="status_first_boot">Iniciando o iOS pela primeira vez</string>
     <string name="status_first_boot_detail">Leva cerca de um minuto. As próximas inicializações são mais rápidas.</string>
     <string name="status_failed">O iOS não iniciou</string>
+    <string name="status_stopped">O iOS parou</string>
     <string name="status_failed_detail">O log fica em files/ikernel.log</string>
 
     <!-- The first-run guide (SetupActivity). -->
@@ -166,7 +167,7 @@
     <string name="share_failed">Não foi possível carregar o iDroid Assistant</string>
     <string name="ipa_no_picker">Nenhum seletor de arquivos disponível.</string>
     <string name="ipa_invalid_selection">Não foi possível ler a seleção. Escolha um arquivo IPA local.</string>
-    <string name="ipa_target">Instalar no iOS</string>
+    <string name="ipa_target">Instalar IPA com o iDroid</string>
     <string name="ipa_not_ipa">Selecione um arquivo IPA ou TIPA: %1$s</string>
     <string name="ipa_not_zip">%1$s não é um arquivo IPA (não é um arquivo ZIP).</string>
     <string name="ipa_no_payload">%1$s não contém nenhum app (sem pasta Payload).</string>
