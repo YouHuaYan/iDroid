@@ -12,7 +12,7 @@ Upstream-Status: Pending
  2 files changed, 36 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 097eb1dfe8efef539b33df7924cf73e31085618f..ca1184d139753228b756d72c1ec81bf45f9c9c58 100644
+index 20fe17a140f65e0a558e73d778a66ca1b221d03f..806fc8e0460461ffc464c29d1076017c0ca98764 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
 @@ -93,6 +93,22 @@ const ROWS: &[Row] = rows! {
@@ -39,7 +39,7 @@ index 097eb1dfe8efef539b33df7924cf73e31085618f..ca1184d139753228b756d72c1ec81bf4
      // writes the colour of the fragments its fragment shader demoted where the shader needs the
      // quad (a derivative, an interpolation at an offset) and a neighbour in the quad lives, and a
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 7ac4cc1effb095d66d0b3fe1852fe8baf4c23c91..25f755accfca05b0c218a493157ce19b7e969088 100644
+index 3f8c1f4608a85c5c76f6bdf84eede03b9bab0139..ad80f16a36b98180c51d15a1baf4f2b54973a03f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 @@ -22,6 +22,13 @@ fn secondary_in_dynamic_rendering_bug_range() {
@@ -90,7 +90,7 @@ index 7ac4cc1effb095d66d0b3fe1852fe8baf4c23c91..25f755accfca05b0c218a493157ce19b
          AMDVLK_2025_Q2_1 - 1,
          AMDVLK_2025_Q2_1,
          AMDVLK_2025_Q2_1 + 1,
-@@ -421,7 +439,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
+@@ -436,7 +454,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
  /// and the input attachment reads row where it names Qualcomm's, the drawless resolve row there
  /// from 512.842.3, the indirect
  /// patch instances row where it names KosmicKrisp, the PanVK AFBC row, both Mali workarounds
