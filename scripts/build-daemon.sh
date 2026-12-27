@@ -17,10 +17,11 @@ mkdir -p "$OUT"
 # Build iOS/iPadOS binary (arm64 + arm64e fat Mach-O).
 xcodebuild \
   -project "$PROJECT" \
-  -scheme idroid-daemon \
+  -target idroid-daemon \
   -configuration "$CONFIGURATION" \
   -sdk iphoneos \
-  -derivedDataPath "$DERIVED_DATA" \
+  SYMROOT="$DERIVED_DATA/Build/Products" \
+  OBJROOT="$DERIVED_DATA/Build/Intermediates.noindex" \
   ARCHS="arm64 arm64e" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
   SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-iphoneos \
   build
@@ -43,10 +44,11 @@ fi
 
 xcodebuild \
   -project "$PROJECT" \
-  -scheme idroid-daemon \
+  -target idroid-daemon \
   -configuration "$CONFIGURATION" \
   -sdk appletvos \
-  -derivedDataPath "$DERIVED_DATA" \
+  SYMROOT="$DERIVED_DATA/Build/Products" \
+  OBJROOT="$DERIVED_DATA/Build/Intermediates.noindex" \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
   SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-appletvos \
   FRAMEWORK_SEARCH_PATHS="$TVOS_FRAMEWORKS" \
