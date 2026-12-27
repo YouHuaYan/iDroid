@@ -869,12 +869,28 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
 }
 
 // GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
+const daemonJobKey = "/System/Library/LaunchDaemons/dev.idroid.daemon.plist"
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
 const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 const anisettedJobKey = "/System/Library/LaunchDaemons/com.redwood.anisetted.plist"
+
+func daemonJob(takeDnssd bool) map[string]any {
+	job := map[string]any{
+		"Label":            "dev.idroid.daemon",
+		"ProgramArguments": []any{"/usr/libexec/idroid-daemon"},
+		"UserName":         "root",
+		"RunAtLoad":        true,
+		"KeepAlive":        true,
+		"ProcessType":      "Background",
+	}
+	if takeDnssd {
+		job["MachServices"] = map[string]any{"com.apple.dnssd.service": true}
+	}
+	return job
+}
 
 func installerJob() map[string]any {
 	return map[string]any{
@@ -919,10 +935,11 @@ func cellularJob() map[string]any {
 	}
 }
 
-// Bump whenever installerJob, locationJob, cellularJob, anisettedJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v3"
+// Bump whenever daemonJob, installerJob, locationJob, cellularJob, anisettedJob, or the DNS job definition changes.
+const ownJobsStampVersion = "own-v4"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
+	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
 	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/redwood_anisetted"))
@@ -932,8 +949,8 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s inst=%t dns=%t ani=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
-		ownJobsStampVersion, instErr == nil, dnsErr == nil, aniErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t ani=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
+		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, aniErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -985,11 +1002,54 @@ func ensureOwnJobs(root string) error {
 	return nil
 }
 
-// ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer on iOS (and on
-// tvOS when GuestFiles has staged its retargeted binary), and the DNS/anisetted/location/cellular
-// daemons where their binaries are. Says whether anything changed.
+// ownJobs puts iDroid's jobs into a cache's LaunchDaemons. When the unified
+// /usr/libexec/idroid-daemon is staged (iOS, iPadOS, and tvOS), it replaces the
+// four legacy daemons (installd, dns, location, cellular) and takes over
+// com.apple.dnssd.service from mDNSResponder; redwood_anisetted is registered
+// whenever staged. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	changed := false
+	mdns, _ := lds[mdnsJobKey].(map[string]any)
+	services, _ := mdns["MachServices"].(map[string]any)
+	const service = "com.apple.dnssd.service"
+
+	_, anisetteErr := os.Stat(filepath.Join(root, "usr/libexec/redwood_anisetted"))
+	if anisetteErr == nil {
+		job := anisettedJob()
+		changed = changed || !reflect.DeepEqual(lds[anisettedJobKey], job)
+		lds[anisettedJobKey] = job
+	} else if os.IsNotExist(anisetteErr) && lds[anisettedJobKey] != nil {
+		delete(lds, anisettedJobKey)
+		changed = true
+	}
+
+	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
+		takeDnssd := services != nil
+		want := daemonJob(takeDnssd)
+		if takeDnssd && services[service] != nil {
+			delete(services, service)
+			changed = true
+		}
+		if !reflect.DeepEqual(lds[daemonJobKey], want) {
+			lds[daemonJobKey] = want
+			changed = true
+		}
+		for _, legacy := range []string{installerJobKey, dnsJobKey, locationJobKey, cellularJobKey} {
+			if lds[legacy] != nil {
+				delete(lds, legacy)
+				changed = true
+			}
+		}
+		return changed
+	}
+	if lds[daemonJobKey] != nil {
+		delete(lds, daemonJobKey)
+		if services != nil {
+			services[service] = true
+		}
+		changed = true
+	}
+
 	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
 	if instErr == nil || !isTV(root) {
 		want := installerJob()
@@ -1001,9 +1061,6 @@ func ownJobs(root string, lds map[string]any) bool {
 		delete(lds, installerJobKey)
 		changed = true
 	}
-	mdns, _ := lds[mdnsJobKey].(map[string]any)
-	services, _ := mdns["MachServices"].(map[string]any)
-	const service = "com.apple.dnssd.service"
 	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	if err == nil && services != nil {
 		// Started with the system, not by its first DNS-SD request: libc's lookups reach
@@ -1023,15 +1080,6 @@ func ownJobs(root string, lds map[string]any) bool {
 	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
 		delete(lds, dnsJobKey)
 		services[service] = true
-		changed = true
-	}
-	_, anisetteErr := os.Stat(filepath.Join(root, "usr/libexec/redwood_anisetted"))
-	if anisetteErr == nil {
-		job := anisettedJob()
-		changed = changed || !reflect.DeepEqual(lds[anisettedJobKey], job)
-		lds[anisettedJobKey] = job
-	} else if os.IsNotExist(anisetteErr) && lds[anisettedJobKey] != nil {
-		delete(lds, anisettedJobKey)
 		changed = true
 	}
 	// The location daemon (guest/location), where the app has put it there: it runs from the

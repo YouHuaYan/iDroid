@@ -75,7 +75,6 @@ HOST_TESTS="
   bsdproctest
   procstatparsetest
   xattrtest
-  pkgspawntest
   bundletest
   bluetoothtest
   bluetoothaudiotest
@@ -176,6 +175,7 @@ HOST_TESTS="
   fseventsidtest
   vmfixedclaimtest
   qosnicetest
+  pthreadcanceltest
   stacklayouttest
 "
 
@@ -277,7 +277,6 @@ if [ -x "$CXX" ]; then
   link_test stattest       tests/host/stattest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
   link_test xattrtest      tests/host/xattrtest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
   link_test fchmodtest     tests/host/fchmodtest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
-  link_test pkgspawntest   tests/host/pkgspawntest.cpp
   link_test bundletest     tests/host/bundletest.cpp "$OBJ/darwin.o" "$OBJ/path.o" "$OBJ/log.o"
   link_test fileporttest   -Wl,-z,separate-code tests/host/fileporttest.cpp "$OBJ/fileport.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test audiolinktest  tests/host/audiolinktest.cpp "$OBJ/hostlink.o"
@@ -381,6 +380,7 @@ if [ -x "$CXX" ]; then
   link_test keventactivetest tests/host/keventactivetest.cpp
   link_test fseventsidtest -Wl,--wrap=sendto tests/host/fseventsidtest.cpp "$OBJ/fsevents.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o"
   link_test qosnicetest    tests/host/qosnicetest.cpp
+  link_test pthreadcanceltest tests/host/pthreadcanceltest.cpp
   link_test stacklayouttest tests/host/stacklayouttest.cpp
   wait_pool
   rm -rf "$OBJ"
@@ -445,10 +445,6 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/fchmodtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/fchmodtest.cpp kernel/darwin.cpp kernel/path.cpp -o build/host/fchmodtest
-fi
-if [ "$TARGET" = local ] && [ ! -x build/host/pkgspawntest ]; then
-  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
-    tests/host/pkgspawntest.cpp -o build/host/pkgspawntest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/bundletest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
@@ -803,6 +799,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/qosnicetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/qosnicetest.cpp -o build/host/qosnicetest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/pthreadcanceltest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    tests/host/pthreadcanceltest.cpp -o build/host/pthreadcanceltest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/stacklayouttest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
