@@ -492,6 +492,7 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/fchmodtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/fchmodtest.cpp kernel/darwin.cpp kernel/path.cpp -o build/host/fchmodtest
+fi
 if [ "$TARGET" = local ] && [ ! -x build/host/pkgspawntest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/pkgspawntest.cpp -o build/host/pkgspawntest
