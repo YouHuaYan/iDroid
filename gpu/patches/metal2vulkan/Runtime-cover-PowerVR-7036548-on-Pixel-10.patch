@@ -12,10 +12,10 @@ Upstream-Status: Pending
  2 files changed, 36 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index cddb4c2588119c3cfed1154315bcd0c12c1587f8..be19840b7406c3da4d3c281d0cf7fcfd0dc20ac1 100644
+index 1fc3c545be36552c7ffce6f1b0b9602d71e4bed3..5b199302ce6a9e071a735be769c876e23f6bf33f 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -93,6 +93,22 @@ const ROWS: &[Row] = rows! {
+@@ -94,6 +94,22 @@ const ROWS: &[Row] = rows! {
          repro: "https://github.com/tiann/iDroid/pull/4362",
          dies: "secondary_in_dynamic_rendering_bug_range",
      },
@@ -39,7 +39,7 @@ index cddb4c2588119c3cfed1154315bcd0c12c1587f8..be19840b7406c3da4d3c281d0cf7fcfd
      // writes the colour of the fragments its fragment shader demoted where the shader needs the
      // quad (a derivative, an interpolation at an offset) and a neighbour in the quad lives, and a
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 8e6c1f27a5c0a5bbedda1514a9e2e766d19ff1b6..6f10f9e61f78cdf08519d2bf3343487834d57def 100644
+index f3b6ae5f33388ef25d2ce5f0f1c7f2cc0bc8f960..37ea77c850989dfadc4114ee0c0efbf079a430af 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 @@ -22,6 +22,13 @@ fn secondary_in_dynamic_rendering_bug_range() {
@@ -70,16 +70,16 @@ index 8e6c1f27a5c0a5bbedda1514a9e2e766d19ff1b6..6f10f9e61f78cdf08519d2bf33434878
  }
  
  /// Verified-clean ARM Mali r49p1 DDK `driverInfo` builds captured on MediaTek MT6991
-@@ -102,7 +116,7 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+@@ -187,7 +201,7 @@ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverB
          ],
-         MESA_KOSMICKRISP => &[DriverBug::IndirectPatchInstances],
          vk::DriverId::MESA_PANVK => &[DriverBug::OptimalColorAfbc],
+         vk::DriverId::MESA_TURNIP => &[DriverBug::CaptureReplay],
 -        vk::DriverId::IMAGINATION_PROPRIETARY if version == 0x006a_5136 => &[
 +        vk::DriverId::IMAGINATION_PROPRIETARY if matches!(version, 0x006a_5136 | 0x006b_5e84) => &[
              DriverBug::MultisampleTileRead,
              DriverBug::SecondaryInDynamicRendering,
          ],
-@@ -133,6 +147,10 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+@@ -234,6 +248,10 @@ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverB
  fn each_row_applies_to_its_own_driver_alone() {
      let versions = [
          0,
@@ -90,12 +90,12 @@ index 8e6c1f27a5c0a5bbedda1514a9e2e766d19ff1b6..6f10f9e61f78cdf08519d2bf33434878
          AMDVLK_2025_Q2_1 - 1,
          AMDVLK_2025_Q2_1,
          AMDVLK_2025_Q2_1 + 1,
-@@ -431,7 +449,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
- /// the raster-order writes, input attachment reads, and drawless resolve rows where it names
- /// Qualcomm's, the indirect
- /// patch instances row where it names KosmicKrisp, the PanVK AFBC row, both Mali workarounds
--/// on affected r49p1 builds, and both PowerVR rows on build 6967606.
-+/// on affected r49p1 builds, and both PowerVR rows on builds 6967606 and 7036548.
+@@ -608,7 +626,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
+ /// patch instances row where it names KosmicKrisp, the layered input reads row where it names
+ /// lavapipe, the shader tile-image colour read row and no tile-image colour reads where it names
+ /// ARM's proprietary driver, plus the workarounds for affected r49p1 builds, and both
+-/// PowerVR rows on build 6967606. Its capabilities line is printed, for the leg's
++/// PowerVR rows on builds 6967606 and 7036548. Its capabilities line is printed, for the leg's
+ /// log.
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  #[test]
- fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
