@@ -62,3 +62,5 @@ graphics-use-hardware-sRGB-views-for-linear-RGB-disp.patch
 cmdbuf-forward-used-color-attachment-mask-to-runtime.patch
 graphics-pass-matrix-only-display-colour-via-flat-ve.patch
 rt_platform-report-copy-refusal-reason-instead-of-pr.patch
+Use-linear-ten-bit-layers-for-the-mono-headset-displ.patch
+Limit-compiler-pressure-for-the-mono-compositor.patch

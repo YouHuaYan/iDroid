@@ -1006,6 +1006,11 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.settings_tweaks,
                         "tweaks injection substrate roothide rootless 插件 注入 越狱", Page.DEVICE,
                         R.drawable.ic_ui_home_device, grey);
+                if (BootstrapAccounts.file(root) != null) {
+                    indexSetting(R.string.bootstrap_password_row,
+                            "password alpine ssh sudo root mobile bootstrap 密码 越狱 引导", Page.DEVICE,
+                            R.drawable.ic_ui_home_device, grey);
+                }
             } else {
                 indexSetting(R.string.settings_bootstrap_install,
                         "irisin roothide rootless bootstrap jailbreak owngoal dpkg apt install 越狱 引导 安装 包管理", Page.DEVICE,
@@ -1597,6 +1602,13 @@ public final class SettingsActivity extends Activity {
                                     render();
                                 }).show();
                     });
+            if (BootstrapAccounts.file(root) != null) {
+                row(jbGroup, getString(R.string.bootstrap_password_row),
+                        BootstrapAccounts.pending(root) && !BootstrapAccounts.usesDefaultPassword(root)
+                                ? current.words(getString(R.string.bootstrap_password_pending)).toString()
+                                : getString(R.string.bootstrap_password_row_detail),
+                        v -> new BootstrapPassword(this, root).change(this::render, () -> { }));
+            }
             row(jbGroup, getString(R.string.settings_bootstrap_uninstall),
                     getString(R.string.settings_bootstrap_uninstall_detail),
                     v -> confirmUninstallBootstrap(current, root));
@@ -1853,7 +1865,7 @@ public final class SettingsActivity extends Activity {
                 progress.dismiss();
                 render();
                 if (finalResult != null) {
-                    showBootstrapInstallSuccess(finalResult);
+                    showBootstrapInstallSuccess(finalResult, root);
                 } else if (finalFailure instanceof DaemonClient.RpcException
                         && ((DaemonClient.RpcException) finalFailure).isAlreadyInstalled()) {
                     Dialogs.builder(this)
@@ -1938,7 +1950,7 @@ public final class SettingsActivity extends Activity {
         }
     }
 
-    private void showBootstrapInstallSuccess(DaemonClient.InstallResult result) {
+    private void showBootstrapInstallSuccess(DaemonClient.InstallResult result, java.io.File root) {
         String rootPath = result.jbroot != null ? result.jbroot : "";
         StringBuilder message = new StringBuilder();
         if (result.version != null && !result.version.isEmpty()) {
@@ -1962,11 +1974,16 @@ public final class SettingsActivity extends Activity {
                         TextUtils.join(", ", result.installedPackages)));
             }
         }
-        Dialogs.builder(this)
-                .setTitle(R.string.settings_bootstrap_installed_title)
-                .setMessage(message.toString())
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
+        Dialogs.Builder installed = Dialogs.builder(this).setTitle(R.string.settings_bootstrap_installed_title);
+        if (BootstrapAccounts.usesDefaultPassword(root)) {
+            message.append("\n\n").append(Device.current(this).words(getString(R.string.bootstrap_password_default)));
+            installed.setNegativeButton(android.R.string.ok, null)
+                    .setPositiveButton(R.string.bootstrap_password_change, (dialog, which) ->
+                            new BootstrapPassword(this, root).change(this::render, () -> { }));
+        } else {
+            installed.setPositiveButton(android.R.string.ok, null);
+        }
+        installed.setMessage(message.toString()).show();
     }
 
     private void confirmUninstallBootstrap(Device current, java.io.File root) {

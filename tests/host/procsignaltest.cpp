@@ -16,6 +16,7 @@ static bool g_grant_memstat_entitlement = false;
 static bool g_mac = false;
 
 namespace idroid {
+namespace identity { bool vision() { return false; } }
 bool guest_signal_is_caught(int) { return false; }
 bool guest_signal_for_host(int dsig) { return dsig != 11; }
 namespace identity {

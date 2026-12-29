@@ -84,7 +84,7 @@ jobs:
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: macos-latest
+    runs-on: [self-hosted, macos-vm]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

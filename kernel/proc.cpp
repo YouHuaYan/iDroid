@@ -188,7 +188,7 @@ struct Proc {
   bool exited;
   bool cleanup_pending;  // collected, invisible to lookup, slot reserved until task_destroy returns
   bool suspended_spawn;  // distinguish image startup from setpgid/setsid-only publication
-  bool setsid_spawn;     // child requested POSIX_SPAWN_SETSID handshake
+  bool setsid_spawn;     // parent waits for file actions or POSIX_SPAWN_SETSID
   bool auto_collect;              // adopted orphan or abandoned spawn, never a guest wait target
   bool readers_stopped;          // local kevent users can no longer read shared watches
   bool defer_release;            // teardown began before host death was confirmed
@@ -1709,6 +1709,22 @@ static void clear_assumed_identity();
     prctl(PR_SET_NAME, base ? base + 1 : resolved, 0, 0, 0);
     log_program(base ? base + 1 : resolved);
     ipc::set_task_comm(ipc::current_task(), base ? base + 1 : resolved);
+    // A simulated headset can present plain black frames for many seconds
+    // before Home exists. Tell the panel when these two system apps start.
+    // Neither marker implies that any window was actually drawn. The shm
+    // directory is reset at boot and separate for a --scratch run.
+    if (identity::vision()) {
+      const char* marker = nullptr;
+      if (!strcmp(resolved, "/Applications/RealityChrome.app/RealityChrome")) marker = "vision-chrome";
+      if (!strcmp(resolved, "/Applications/RealityLauncher.app/RealityLauncher")) marker = "vision-launcher";
+      if (marker) {
+        char file[path::kMax + 64];
+        snprintf(file, sizeof file, "%s/%s", path::shm_dir(), marker);
+        mkdir(path::shm_dir(), 0777);
+        int fd = open(file, O_CREAT | O_WRONLY | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0) close(fd);
+      }
+    }
   }
 
   trap::end_open_exec();
@@ -2164,6 +2180,13 @@ bool is_protected_daemon(const char* path) {
   // truncate containermanagerd, iconservicesagent, MobileFileIntegrity, etc.).
   const size_t slash = p.rfind('/');
   const std::string_view base = slash == std::string_view::npos ? p : p.substr(slash + 1);
+  if (identity::vision()) {
+    // The system UI is split across processes on visionOS. Shedding the
+    // compositor or shell leaves a running system with no visible display.
+    for (auto name : {"SurfBoard", "wakeboardd", "RealityLauncher", "RealityChrome", "RealityHUD",
+                      "RealityControlCenter", "RealityCoverSheet", "RealityEnvironment"})
+      if (base == name) return true;
+  }
   static constexpr std::string_view kCore[] = {
       "launchd",              "SpringBoard",         "backboardd",       "runningboardd",
       "configd",              "logd",                "tccd",             "securityd",
@@ -2609,6 +2632,7 @@ bool is_resume_warm_shell(const char* path) {
   return gp == "/System/Library/CoreServices/SpringBoard.app/SpringBoard" ||
          gp == "/System/Library/CoreServices/Carousel.app/Carousel" ||
          gp == "/Applications/PineBoard.app/PineBoard" ||
+         (identity::vision() && gp.ends_with("/SurfBoard.app/SurfBoard")) ||
          gp == "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer";
 }
 
@@ -3451,6 +3475,63 @@ int await_suspended_image(Proc& child, pid_t host, std::chrono::steady_clock::ti
 
 namespace {
 
+// The spawn child has its own Mach namespace. Resolve PSFA_FILEPORT_DUP2
+// (Darwin _psfa_action_t, XNU bsd/sys/spawn_internal.h) in the caller's
+// namespace, keeping the fileport key in unused space in our private copy.
+static int resolve_spawn_fileports(std::vector<uint8_t>& actions, bool setexec, bool& needed) {
+  for (size_t i = 0; i < actions.size(); i += 1040) {
+    int type, target;
+    uint32_t name;
+    memcpy(&type, &actions[i], 4);
+    if (type != 4) continue;
+    memcpy(&name, &actions[i + 4], 4);
+    memcpy(&target, &actions[i + 8], 4);
+    if (target < 0 || target >= static_cast<int>(fileport::kOpenFiles) ||
+        (setexec && trap::is_internal_exec_fd(target))) return d::EBADF_;
+    uint64_t key;
+    if (ipc::kobject_of(name, &key) != mig::Kobj::kFileport) return d::EINVAL_;
+    memcpy(&actions[i + 16], &key, sizeof key);
+    needed = true;
+  }
+  return 0;
+}
+
+static int spawn_dup2(int fd, int target, bool setexec) {
+  if (trap::replace_guest_slot(fd, target, 0) < 0) return d::err(errno);
+  if (fd != target) {
+    if (setexec) kevent::fd_duplicated(fd, target);
+    trap::net_fd_closed(target);
+    trap::necp_duplicated(fd, target);
+    fsevents::fd_duplicated(fd, target);
+  }
+  return 0;
+}
+
+// Materialize the file only in the child. Closing even a temporary duplicate
+// in the parent would release its POSIX record locks on a regular file.
+static int spawn_fileport_dup2(uint64_t key, int target, bool setexec) {
+  bool duplicated = false;
+  // SETEXEC has no separate child. Free the destination so a queued regular
+  // file can be received directly there without closing a temporary copy.
+  if (setexec) {
+    kevent::fd_gone(target);
+    trap::net_fd_closed(target);
+    fsevents::forget(target);
+    trap::close_guest_slot(target);
+  }
+  int fd = fileport::copy(key, &duplicated, setexec ? target : -1);
+  if (fd < 0) return d::err(errno);
+  if (!duplicated) trap::net_fd_received(fd);
+  fsevents::fd_received(fd);
+  if (fd == target) return fcntl(fd, F_SETFD, 0) < 0 ? d::err(errno) : 0;
+  int error = spawn_dup2(fd, target, setexec);
+  kevent::fd_gone(fd);
+  trap::net_fd_closed(fd);
+  fsevents::forget(fd);
+  trap::close_guest_slot(fd);
+  return error;
+}
+
 // Whether two spellings (/var or /private/var, a trailing slash) name the same container.
 bool same_container(const char* a, const char* b) {
   char x[sandbox::kMaxSubjectLen], y[sandbox::kMaxSubjectLen];
@@ -3727,6 +3808,11 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       if (!found) return trap::Sys::fail(d::EPERM_);
     }
   }
+  bool has_fileports = false;
+  if (int e = resolve_spawn_fileports(fa_actions, setexec, has_fileports)) return trap::Sys::fail(e);
+  // The caller may drop its last send right immediately after spawn returns.
+  // Reuse the session setup handshake to wait until the child has copied it.
+  const bool wait_setup = want_setsid || has_fileports;
   if (setexec && !trap::begin_open_exec()) return trap::Sys::fail(d::EBUSY_);
   if (setexec && (want_setpgroup || want_setsid)) {
     // XNU (bsd/kern/kern_exec.c) ends the process with SIGKILL when SETEXEC cannot apply
@@ -3852,8 +3938,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     p.task = slot;
     p.suspend_count = (flags & 0x80) ? 1 : 0;  // POSIX_SPAWN_START_SUSPENDED
     p.suspended_spawn = (flags & 0x80) != 0;
-    p.setsid_spawn = want_setsid;
-    p.spawn_pending = p.suspended_spawn || want_setpgroup || want_setsid;
+    p.setsid_spawn = wait_setup;
+    p.spawn_pending = p.suspended_spawn || want_setpgroup || wait_setup;
     const int64_t spawn_now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                      std::chrono::steady_clock::now().time_since_epoch())
                                      .count();
@@ -3904,7 +3990,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     published.send();
     Proc& child = g->procs[pslot];
     const auto startup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    if (want_setsid) {
+    if (wait_setup) {
       if (int error = await_setsid(child, host, startup_deadline))
         return finish(trap::Sys::fail(error));
     } else if (want_setpgroup) {
@@ -3927,7 +4013,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       if (int error = await_suspended_image(child, host, startup_deadline))
         return finish(trap::Sys::fail(error));
     }
-    if ((flags & 0x80) || want_setpgroup || want_setsid) {
+    if ((flags & 0x80) || want_setpgroup || wait_setup) {
       shm::Hold h(g->lock);
       child.spawn_pending = false;
     }
@@ -3970,6 +4056,18 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     path::fork_child();
     set_cwd(path::process_cwd());
   }
+  auto fail_setup = [&](int err) {
+    if (setexec) trap::guest_crashed(SIGKILL);
+    if (have_pcred) clear_assumed_identity();
+    {
+      shm::Hold h(g->lock);
+      self().setsid_err = err;
+    }
+    self().setsid_state.store(2, std::memory_order_release);
+    shm::futex_wake_all(&self().setsid_state);
+    on_exit(127 << 8);
+    _exit(127);
+  };
   // File actions (copied and validated in the parent before fork/exec).
   bool keep[1025] = {};
   std::vector<int> keep_high;
@@ -3981,11 +4079,14 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     memcpy(&fd, act + 4, 4);
     if (type >= 0 && type <= 3 &&
         (fileport::is_endpoint(fd) || is_image_fd(fd) || gpu::is_host_pidfd(fd))) continue;
-    if (type == 2) {
+    if (type == 2 || type == 4) {
       int nfd;
       memcpy(&nfd, act + 8, 4);
+      // A parent-only descriptor (e.g. kevent's epoll fd) may have been
+      // released by reset_after_fork. Check the actual destination here.
+      if (type == 4 && trap::is_internal_exec_fd(nfd)) fail_setup(d::EBADF_);
       if (fileport::is_endpoint(nfd) || is_image_fd(nfd) || gpu::is_host_pidfd(nfd)) continue;
-      if (nfd >= 0 && nfd < 1024) keep[nfd] = true;
+      if (static_cast<unsigned>(nfd) < 1024) keep[static_cast<unsigned>(nfd)] = true;
       else if (nfd >= 1024) keep_high.push_back(nfd);
     } else if (type != 1) {
       if (fd >= 0 && fd < 1024) keep[fd] = true;
@@ -4035,15 +4136,18 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         memcpy(&nfd, act + 8, 4);
         // As on XNU, dup2(fd, fd) leaves CLOEXEC set. INHERIT (case 3)
         // explicitly clears it, as does duplication onto another slot.
-        if (trap::replace_guest_slot(fd, nfd, 0) >= 0 && fd != nfd) {
-          if (setexec) kevent::fd_duplicated(fd, nfd);
-          trap::net_fd_closed(nfd);
-          trap::necp_duplicated(fd, nfd);
-          fsevents::fd_duplicated(fd, nfd);
-        }
+        spawn_dup2(fd, nfd, setexec);
         break;
       }
       case 3: { int fl = fcntl(fd, F_GETFD); if (fl >= 0) fcntl(fd, F_SETFD, fl & ~FD_CLOEXEC); break; }
+      case 4: {  // FILEPORT_DUP2
+        uint64_t key;
+        int target;
+        memcpy(&key, act + 16, sizeof key);
+        memcpy(&target, act + 8, 4);
+        if (int err = spawn_fileport_dup2(key, target, setexec)) fail_setup(err);
+        break;
+      }
       case 5: {  // CHDIR
         const char* raw_dir = reinterpret_cast<const char*>(act + 8);
         const size_t len = strnlen(raw_dir, 1024);
@@ -4087,25 +4191,15 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       for (int fd : extra) close_unlisted(fd);
     }
   }
-  if (flags & 0x400) {
+  if (wait_setup) {
     if (!setexec) {
       // Apply SETPGROUP (if also requested) then SETSID after file actions, matching
       // XNU (bsd/kern/kern_exec.c). Publication happens below once requested signal
       // attributes (SETSIGDEF / SETSIGMASK) have also taken effect.
       int err = 0;
       if (want_setpgroup) err = proc::setpgid(0, spawn_pgroup).err;
-      if (!err) err = proc::setsid().err;
-      if (err) {
-        if (have_pcred) clear_assumed_identity();
-        {
-          shm::Hold h(g->lock);
-          self().setsid_err = err;
-        }
-        self().setsid_state.store(2, std::memory_order_release);
-        shm::futex_wake_all(&self().setsid_state);
-        on_exit(127 << 8);
-        _exit(127);
-      }
+      if (!err && want_setsid) err = proc::setsid().err;
+      if (err) fail_setup(err);
     }
   } else if (want_setpgroup && !setexec) {
     (void)proc::setpgid(0, spawn_pgroup);  // also set by the parent
@@ -4117,8 +4211,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (flags & 0x08) {  // POSIX_SPAWN_SETSIGMASK: apply signal mask
     guest_signals_set_mask(current_thread(), sigmask);
   }
-  if (want_setsid && !setexec) {
-    // Publish SETSID completion only after file actions and requested signal attributes
+  if (wait_setup && !setexec) {
+    // Publish setup completion only after file actions and requested signal attributes
     // have taken effect so immediate group signalling observes the child's signal state.
     self().setsid_state.store(1, std::memory_order_release);
     shm::futex_wake_all(&self().setsid_state);
