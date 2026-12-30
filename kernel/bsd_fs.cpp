@@ -1527,7 +1527,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
                                     0x00080000u /*VOL_CAP_FMT_DOCUMENT_ID*/ |
                                     0x00100000u /*VOL_CAP_FMT_WRITE_GENERATION_COUNT*/ |
                                     0x00800000u /*VOL_CAP_FMT_SHARED_SPACE*/ |
-                                    documents | vol_groups |
+                                    documents |
                                     (joined ? 0x01000000u /*VOL_CAP_FMT_VOL_GROUPS*/ : 0u) |
                                     // VOL_CAP_FMT_CLONE_MAPPING (Darwin <sys/attr.h>)
                                     0x04000000u |
