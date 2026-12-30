@@ -3077,7 +3077,7 @@ void host_notify(int type) {
     m->from_kernel = true;
     m->dest_right = R_SEND_ONCE;
     m->body_len = 0;
-    m->body = nullptr;
+    m->ext_body = nullptr;
     enqueue(to.port, m);
   }
 }
