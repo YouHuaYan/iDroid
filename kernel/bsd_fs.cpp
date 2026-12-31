@@ -1739,9 +1739,6 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
       }
     }
   }
-  // EF_*, each a promise about the file (no xattrs, shared blocks, ...): none is made. Every program
-  // asks for its directory's as it starts, and complains to syslogd where there is no answer.
-  if (ext & kCmnExtFlags) o.put64(0);
   uint32_t total = o.var;
   if (o.overflow && !(options & 0x4 /*FSOPT_REPORT_FULLSIZE*/))
     total = static_cast<uint32_t>(std::min<uint64_t>(size, UINT32_MAX));
