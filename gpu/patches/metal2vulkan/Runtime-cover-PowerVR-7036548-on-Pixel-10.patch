@@ -12,7 +12,7 @@ Upstream-Status: Pending
  2 files changed, 36 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 53f166ee29dfa8e06f38ce88a37f667dd3ae7d6f..854f8a601283e1ccc4c0050c8be164e3b170c2e7 100644
+index 7adcd9185c6836d9d30a22e4e60e45d25ffe70e2..3ffcd4a497214267ee687f4d12916dee9765fb66 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
 @@ -94,6 +94,22 @@ const ROWS: &[Row] = rows! {
@@ -39,7 +39,7 @@ index 53f166ee29dfa8e06f38ce88a37f667dd3ae7d6f..854f8a601283e1ccc4c0050c8be164e3
      // writes the colour of the fragments its fragment shader demoted where the shader needs the
      // quad (a derivative, an interpolation at an offset) and a neighbour in the quad lives, and a
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 19b60b92f5cf88265928bae162b71b98e6672eb2..c7efcccb3b5cd655a3e1485a000ad03a10dd904f 100644
+index 93149297335ba2e2b7e2fc09bd8f8f42a89dd0d0..2ad109c1855af7963028243ec7c7be0455511f21 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 @@ -45,6 +45,13 @@ fn secondary_in_dynamic_rendering_bug_range() {
@@ -70,7 +70,7 @@ index 19b60b92f5cf88265928bae162b71b98e6672eb2..c7efcccb3b5cd655a3e1485a000ad03a
  }
  
  /// Verified-clean ARM Mali r49p1 DDK `driverInfo` builds captured on MediaTek MT6991
-@@ -214,7 +228,7 @@ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverB
+@@ -216,7 +230,7 @@ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverB
          ],
          vk::DriverId::MESA_PANVK => &[DriverBug::OptimalColorAfbc],
          vk::DriverId::MESA_TURNIP => &[DriverBug::CaptureReplay],
@@ -79,7 +79,7 @@ index 19b60b92f5cf88265928bae162b71b98e6672eb2..c7efcccb3b5cd655a3e1485a000ad03a
              DriverBug::MultisampleTileRead,
              DriverBug::SecondaryInDynamicRendering,
          ],
-@@ -264,6 +278,10 @@ fn each_row_applies_to_its_own_driver_alone() {
+@@ -266,6 +280,10 @@ fn each_row_applies_to_its_own_driver_alone() {
          SAMSUNG_24_0_555 - 1,
          SAMSUNG_24_0_555,
          SAMSUNG_24_0_555 + 1,
@@ -90,7 +90,7 @@ index 19b60b92f5cf88265928bae162b71b98e6672eb2..c7efcccb3b5cd655a3e1485a000ad03a
          AMDVLK_2025_Q2_1 - 1,
          AMDVLK_2025_Q2_1,
          AMDVLK_2025_Q2_1 + 1,
-@@ -651,7 +669,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
+@@ -654,7 +672,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
  /// patch instances row where it names KosmicKrisp, the layered input reads row where it names
  /// lavapipe, the shader tile-image colour read row and no tile-image colour reads where it names
  /// ARM's proprietary driver, plus the workarounds for affected r49p1 builds, and both
