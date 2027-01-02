@@ -344,6 +344,8 @@ int compare_guest_flags(const char* file, uint32_t uid, uint32_t owner, uint32_t
   return set_guest_flags(file, -1, desired);
 }
 
+void (*g_document_event)(const char*, int, uint64_t, uint64_t, uint32_t) = nullptr;
+
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) {
   if (host_path ? is_read_only_host_path(host_path) : is_read_only_fd(fd)) return EROFS_;
   struct ::stat st;
@@ -356,11 +358,13 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
     else lremovexattr(host_path, attr);
   };
   uint32_t document = 0;
+  bool created = false;
   if (tracks_documents() && (flags & UF_TRACKED_)) {
     uint32_t before;
     if (int e = read_guest_flags(host_path, fd, follow, &before, &document)) return e;
     if (!document) {
       if (int e = new_document_id(&document)) return e;
+      created = true;
     } else if (flags == before) return 0;
   }
   if (flags == 0 && !g_macos_ssv) {
@@ -370,30 +374,9 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
     if (removed && g_ios_documents && errno != ENODATA && errno != ENOTSUP) return err(errno);
     return 0;
   }
-  if (g_macos_ssv) {
-    return write_flags(host_path, fd, follow, {flags, document});
-  }
-  r = fd >= 0 ? fd_setxattr(fd, kFlagsAttr, &flags, 4, 0)
-              : (follow ? setxattr(host_path, kFlagsAttr, &flags, 4, 0)
-                        : lsetxattr(host_path, kFlagsAttr, &flags, 4, 0));
-  if (r != 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return err(errno);
-  if (r == 0) {
-    if (flags & UF_TRACKED_) {
-      uint32_t cur_docid = 0;
-      ssize_t dn = fd >= 0 ? fd_getxattr(fd, kDocumentAttr, &cur_docid, 4)
-                           : (follow ? getxattr(host_path, kDocumentAttr, &cur_docid, 4)
-                                     : lgetxattr(host_path, kDocumentAttr, &cur_docid, 4));
-      if (dn != 4 || cur_docid == 0) {
-        uint32_t new_docid = docid_from_ino(st.st_ino);
-        if (fd >= 0) fd_setxattr(fd, kDocumentAttr, &new_docid, 4, 0);
-        else if (follow) setxattr(host_path, kDocumentAttr, &new_docid, 4, 0);
-        else lsetxattr(host_path, kDocumentAttr, &new_docid, 4, 0);
-      }
-    } else {
-      rm_xattr(kDocumentAttr);
-    }
-  }
-  return 0;
+  int e = write_flags(host_path, fd, follow, {flags, document});
+  if (!e && created && g_document_event) g_document_event(host_path, fd, 0, st.st_ino, document);
+  return e;
 }
 
 namespace {

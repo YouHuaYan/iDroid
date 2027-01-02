@@ -33,6 +33,12 @@ final class Kernel {
      */
     static final String DYNAMIC_ISLAND = "dynamic_island_mode";
     static final String HOME_CORES = "home_cores";
+    static final String LAN_LISTEN_PORTS = "lan_listen_ports";
+
+    static String lanListenPorts(Context c) {
+        return BootStats.normalizeLanListenPorts(
+                c.getSharedPreferences("panel", 0).getString(LAN_LISTEN_PORTS, ""));
+    }
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
@@ -248,7 +254,7 @@ final class Kernel {
         // installation (postinst /bin/sh scripts and in-session terminal spawns) works without
         // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
         // stays gated separately below on an installed bootstrap + explicit opt-in.
-        boolean packages = !safe && (device.ios() || device == Device.TV) && device.latest();
+        boolean packages = !safe && (device.ios() || device == Device.TV);
         PhoneDisplay display = null, lighter = null;
         boolean autoQuality = false;
         String macPanelSpec = null;
@@ -306,7 +312,7 @@ final class Kernel {
             prepThread.start();
             Runnable awaitPrep = () -> BootWait.joinUninterruptibly(prepThread);
             try {
-                graphics = Gpu.start(c, home, display, lighter, autoQuality, camera, awaitPrep);
+                graphics = Gpu.start(c, home, display, lighter, autoQuality, camera, macPanelSpec, awaitPrep);
             } finally {
                 awaitPrep.run();
             }
@@ -333,6 +339,11 @@ final class Kernel {
         if (device == Device.MAC) {
             cmd.add("--panel");
             cmd.add(macPanelSpec);
+            String lanPorts = safe ? "" : lanListenPorts(c);
+            if (!lanPorts.isEmpty() && !extra.contains("--lan-listen-ports")) {
+                cmd.add("--lan-listen-ports");
+                cmd.add(lanPorts);
+            }
         }
         if (device == Device.MAC || device == Device.VISION) {
             cmd.add("--touch-rotate");
